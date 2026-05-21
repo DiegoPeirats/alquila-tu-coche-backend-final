@@ -1,0 +1,4593 @@
+// ===== ServicioUsuariosApplication.java ===== 
+package com.alquilatucoche;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.scheduling.annotation.EnableScheduling;
+
+@EnableScheduling
+@SpringBootApplication
+public class ServicioUsuariosApplication {
+
+	public static void main(String[] args) {
+		SpringApplication.run(ServicioUsuariosApplication.class, args);
+	}
+
+}
+
+// ===== ControladorEmail.java ===== 
+package com.alquilatucoche.email;
+
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.alquilatucoche.email.servicio.ServicioEmail;
+
+import lombok.RequiredArgsConstructor;
+
+@RestController
+@RequestMapping("ap1/email")
+@RequiredArgsConstructor
+public class ControladorEmail {
+	
+	private final ServicioEmail servicioEmail;
+
+}
+.
+// ===== TipoEmail.java ===== 
+package com.alquilatucoche.email.respuesta;
+
+public enum TipoEmail {
+
+    VEHICULO_ALQUILADO(
+        "VEHÍCULO ALQUILADO",
+        "USTED HA ALQUILADO EL VEHÍCULO CON ID %s HASTA EL DÍA %s",
+        "SU VEHÍCULO HA SIDO ALQUILADO POR EL USUARIO %s HASTA EL DÍA %s"
+    ),
+
+    ALQUILER_VENCIDO(
+        "HA TERMINADO EL PERIODO DE ALQUILER",
+        "USTED HA TERMINADO DE ALQUILAR EL VEHÍCULO %s",
+        "USTED HA RECUPERADO LA POSESIÓN DEL VEHÍCULO %s"
+    );
+
+    private final String asunto;
+    private final String mensajeCliente;
+    private final String mensajePropietario;
+
+    TipoEmail(String asunto, String mensajeCliente, String mensajePropietario) {
+        this.asunto = asunto;
+        this.mensajeCliente = mensajeCliente;
+        this.mensajePropietario = mensajePropietario;
+    }
+
+    public String getAsunto() {
+        return asunto;
+    }
+
+    public String getMensajeCliente(Object... args) {
+        return String.format(mensajeCliente, args);
+    }
+
+    public String getMensajePropietario(Object... args) {
+        return String.format(mensajePropietario, args);
+    }
+}.
+// ===== ServicioEmail.java ===== 
+package com.alquilatucoche.email.servicio;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.mail.SimpleMailMessage;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.stereotype.Service;
+
+import lombok.RequiredArgsConstructor;
+
+@Service
+@RequiredArgsConstructor
+public class ServicioEmail {
+	
+	private final JavaMailSender mailSender;
+	
+    @Value("${spring.mail.username}")
+    private String username;
+
+    public void enviarCorreo(String para, String asunto, String mensaje) {
+        SimpleMailMessage email = new SimpleMailMessage();
+        email.setTo(para);
+        email.setSubject(asunto);
+        email.setText(mensaje);
+        email.setFrom(username);
+
+        mailSender.send(email);
+    }
+
+}.
+// ===== OfertaDTO.java ===== 
+package com.alquilatucoche.oferta.aplicacion.respuesta;
+
+import java.util.List;
+
+import com.alquilatucoche.oferta.dominio.entidad.EstadoOferta;
+import com.alquilatucoche.reserva.dominio.entidad.Reserva;
+import com.alquilatucoche.valoracion.aplicacion.respuesta.ValoracionDTO;
+import com.alquilatucoche.valoracion.dominio.entidad.Valoracion;
+import com.alquilatucoche.vehiculos.aplicacion.respuesta.VehiculoDTO;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+@AllArgsConstructor
+@NoArgsConstructor
+@Getter
+@Setter
+public class OfertaDTO {
+	
+	private Long id;
+	
+	private EstadoOferta estado;
+	
+	private Double precioPorDia;
+
+	private Long idVehiculo;
+	
+	private VehiculoDTO vehiculo;
+	
+	private List<Reserva> reservas;
+	
+	private List<ValoracionDTO> valoraciones;
+
+
+}
+.
+// ===== ResultadoContratacion.java ===== 
+package com.alquilatucoche.oferta.aplicacion.respuesta;
+
+
+import lombok.Builder;
+import lombok.Getter;
+
+@Builder
+@Getter
+public class ResultadoContratacion {
+	
+	private OfertaDTO oferta;
+	
+	private String resultado;
+
+}
+.
+// ===== OfertaNoEncontradaExcepcion.java ===== 
+package com.alquilatucoche.oferta.aplicacion.respuesta.excepcion;
+
+public class OfertaNoEncontradaExcepcion extends RuntimeException{
+
+	private static final long serialVersionUID = 2544093680676066277L;
+
+	public OfertaNoEncontradaExcepcion() {
+		super("Oferta no encontrada");
+	}
+	
+	
+
+}
+.
+// ===== ImplementacionServicioContratacion.java ===== 
+package com.alquilatucoche.oferta.aplicacion.servicio;
+
+import java.time.LocalDate;
+import java.util.List;
+
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import com.alquilatucoche.email.respuesta.TipoEmail;
+import com.alquilatucoche.email.servicio.ServicioEmail;
+import com.alquilatucoche.oferta.aplicacion.respuesta.ResultadoContratacion;
+import com.alquilatucoche.oferta.dominio.servicio.ServicioContratacion;
+import com.alquilatucoche.oferta.dominio.servicio.ServicioOferta;
+import com.alquilatucoche.oferta.infraestructura.peticiones.PeticionContratacionOferta;
+import com.alquilatucoche.pagos.dominio.servicio.ServicioPago;
+import com.alquilatucoche.pagos.infraestructura.peticiones.PeticionEmisionPago;
+import com.alquilatucoche.reserva.aplicacion.respuesta.ReservaDTO;
+import com.alquilatucoche.reserva.dominio.entidad.EstadoReserva;
+import com.alquilatucoche.reserva.dominio.servicio.ServicioReserva;
+import lombok.RequiredArgsConstructor;
+import com.alquilatucoche.usuarios.dominio.servicio.ServicioUsuario;
+import com.alquilatucoche.vehiculos.dominio.servicio.ServicioVehiculo;
+import com.stripe.exception.StripeException;
+
+import jakarta.transaction.Transactional;
+
+
+@Service
+@RequiredArgsConstructor
+public class ImplementacionServicioContratacion implements ServicioContratacion{
+	
+	private final ServicioOferta servicioOferta;
+	
+	private final ServicioReserva servicioReserva;
+	
+	private final ServicioPago servicioPago;
+	
+	private final ServicioUsuario servicioUsuario;
+	
+	private final ServicioVehiculo servicioVehiculo;
+	
+	private final ServicioEmail servicioEmail;
+
+	@Override
+	@Transactional
+	public ResultadoContratacion contratarOferta(PeticionContratacionOferta peticion) throws StripeException {
+		
+		Double precio = servicioOferta.obtenerPrecioPorContratacion(peticion.getDatos().getOfertaId(), peticion.getDatos().getDiasContratados());
+		
+		// cambiar el estado de la oferta a contratada
+		servicioOferta.establecerOfertaContratada(peticion.getDatos().getOfertaId());
+		
+		//cambiar el estado de la reserva
+		servicioReserva.cambiarEstado(EstadoReserva.EJECUTANDO, peticion.getReservaId());
+		
+		//comprobar el pago	
+		servicioPago.confirmarPago(peticion.getSessionId(), peticion.getDatos().getUsuarioId() , Math.round(precio));
+		
+		return ResultadoContratacion.builder()
+				.oferta(servicioOferta.obtenerOferta(peticion.getDatos().getOfertaId()))
+				.resultado("Exito")
+				.build();
+	}
+	
+	//crear metodo para ver si el proceso ha ido bien y enviar el dinero al propietario
+	@Override
+	@Transactional
+	public String alquiladoConExito() throws StripeException {
+		
+		Long idCliente = servicioUsuario.miInformacion().getId();
+		
+		List<ReservaDTO> reservas = servicioReserva.obtenerReservas(idCliente);
+
+		ReservaDTO reserva = reservas.get(reservas.size() - 1);
+		
+		Long idOferta = reserva.getOfertaId();
+		
+		Long idVehiculo = servicioOferta.obtenerOferta(idOferta).getIdVehiculo();
+		
+		Long idPropietario = servicioVehiculo.encontrarVehiculo(idVehiculo).getPropietarioId();
+		
+		servicioPago.enviarPago(PeticionEmisionPago.builder()
+			.propietarioStripeId(servicioUsuario.cuentaStripePropietario(idPropietario))
+			.build());
+		
+		LocalDate fechaFinAlquiler = reserva.getFechaFin();
+
+		//enviar alerta al cliente
+		servicioEmail.enviarCorreo(servicioUsuario.miInformacion().getEmail(), 
+				TipoEmail.VEHICULO_ALQUILADO.getAsunto(), 
+				TipoEmail.VEHICULO_ALQUILADO.getMensajeCliente(idVehiculo, fechaFinAlquiler));
+
+		//enviar alerta al propietario
+		servicioEmail.enviarCorreo(servicioUsuario.busquedaUsuario(idPropietario).getEmail(), 
+				TipoEmail.VEHICULO_ALQUILADO.getAsunto(), 
+				TipoEmail.VEHICULO_ALQUILADO.getMensajeCliente(idCliente, fechaFinAlquiler));
+		
+		return "Gracias por confiar en nuestro servicio";
+	}
+
+	@Override
+	@Transactional
+	@Scheduled(fixedRate = 24 * 60 * 60 * 1000)
+	public void terminarContrato() {
+	
+		List<Long> idsOfertas = servicioReserva.obtenerIdOfertasCaducadas();
+		
+		servicioOferta.liberarOfertas(idsOfertas);
+	}
+
+}
+.
+// ===== ImplementacionServicioOferta.java ===== 
+package com.alquilatucoche.oferta.aplicacion.servicio;
+
+import java.util.List;
+import java.util.stream.Collectors;
+
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.stereotype.Service;
+
+import com.alquilatucoche.oferta.aplicacion.respuesta.OfertaDTO;
+import com.alquilatucoche.oferta.aplicacion.respuesta.excepcion.OfertaNoEncontradaExcepcion;
+import com.alquilatucoche.oferta.aplicacion.utiles.OfertaMapper;
+import com.alquilatucoche.oferta.dominio.entidad.EstadoOferta;
+import com.alquilatucoche.oferta.dominio.entidad.Oferta;
+import com.alquilatucoche.oferta.dominio.servicio.ServicioOferta;
+import com.alquilatucoche.oferta.infraestructura.peticiones.FiltroBusquedaOfertas;
+import com.alquilatucoche.oferta.infraestructura.peticiones.PeticionCreacionOferta;
+import com.alquilatucoche.oferta.infraestructura.peticiones.PeticionModificarOferta;
+import com.alquilatucoche.oferta.infraestructura.repositorio.RepositorioOfertas;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.DetallesUsuarioDTO;
+import com.alquilatucoche.valoracion.aplicacion.respuesta.ValoracionDTO;
+import com.alquilatucoche.valoracion.aplicacion.servicio.ImplementacionServicioValoracion;
+import com.alquilatucoche.valoracion.infraestructura.repositorio.RepositorioValoracion;
+import com.alquilatucoche.vehiculos.aplicacion.respuesta.VehiculoDTO;
+import com.alquilatucoche.vehiculos.aplicacion.servicio.ImplementacionServicioVehiculo;
+import com.alquilatucoche.vehiculos.dominio.servicio.ServicioVehiculo;
+
+import lombok.RequiredArgsConstructor;
+
+@Service
+@RequiredArgsConstructor
+public class ImplementacionServicioOferta implements ServicioOferta{
+	
+	private final RepositorioOfertas repositorio;
+	
+	private final OfertaMapper mapper;
+	
+	private final ImplementacionServicioVehiculo servicioVehiculo;
+	
+	private final RepositorioValoracion repoValoraciones;
+
+	@Override
+	public OfertaDTO crearOferta(PeticionCreacionOferta peticion) {
+
+		Oferta oferta = mapper.crearOfertaDesdePeticion(peticion);
+		
+		oferta.setEstado(EstadoOferta.DISPONIBLE);
+		
+		oferta.setVehiculo(servicioVehiculo.getVehiculo(peticion.getIdVehiculo()));
+		
+		repositorio.save(oferta);
+		
+		return mapearOferta(oferta);
+	}
+
+	@Override
+	public String eliminarOferta(Long id) {
+
+		repositorio.deleteById(id);
+		
+		return "Oferta eliminada con éxito";
+	}
+
+	@Override
+	public OfertaDTO modificarOferta(PeticionModificarOferta peticion, Long id) {
+		
+		Oferta oferta = encontrarOferta(id);
+		
+		mapper.actualizarOfertaDesdePeticion(peticion, oferta);
+		
+		repositorio.save(oferta);
+		
+		return mapearOferta(oferta);
+	}
+
+	@Override
+	public List<OfertaDTO> obtenerOfertas(FiltroBusquedaOfertas filtro) {
+		
+		return repositorio.findAll().stream()
+				.filter(oferta -> {
+					
+					if (filtro == null) return true;
+					
+					Long idVehiculo = oferta.getVehiculo().getId();
+					
+					VehiculoDTO vehiculo = servicioVehiculo.encontrarVehiculo(idVehiculo);
+					
+					boolean tipoCorrecto = true;
+					
+					if (filtro.getTipoVehiculo() != null) tipoCorrecto = vehiculo.getTipo().equals(filtro.getTipoVehiculo());
+					
+					boolean provinciaCorrecta = true;
+					
+					if (filtro.getProvincia() != null && !filtro.getProvincia().isBlank()) provinciaCorrecta = vehiculo.getProvincia().equalsIgnoreCase(filtro.getProvincia());
+					
+					boolean precioMinimoCorrecto = true;
+					
+					if (filtro.getPrecioMinimo() != null) precioMinimoCorrecto = filtro.getPrecioMinimo() >= oferta.getPrecioPorDia();
+					
+					boolean precioMaximoCorrecto = true;
+					
+					if (filtro.getPrecioMaximo() != null) precioMinimoCorrecto = filtro.getPrecioMaximo() <= oferta.getPrecioPorDia();
+					
+					return tipoCorrecto && provinciaCorrecta && precioMaximoCorrecto && precioMinimoCorrecto;
+				})
+				.filter(of -> of.getEstado() == EstadoOferta.DISPONIBLE)
+				.map(oferta -> mapearOferta(oferta))
+				.collect(Collectors.toList());
+	}
+	
+	@Override
+	public List<OfertaDTO> misOfertas() {
+		
+		return repositorio.findAll().stream()
+				.filter(oferta -> {
+					
+					Long idPropietario = oferta.getVehiculo().getPropietario().getId();
+					
+					Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+					
+					DetallesUsuarioDTO detallesUsuario = (DetallesUsuarioDTO) auth.getPrincipal();
+					
+					return detallesUsuario.getId() == idPropietario;
+				})
+				.filter(of -> of.getEstado() == EstadoOferta.DISPONIBLE)
+				.map(oferta -> mapearOferta(oferta))
+				.collect(Collectors.toList());
+	}
+	
+	@Override
+	public OfertaDTO obtenerOferta(Long id) {
+		
+		return repositorio.findById(id)
+				.map(oferta -> mapearOferta(oferta))
+				.orElseThrow(() -> new OfertaNoEncontradaExcepcion());
+	}
+
+	@Override
+	public Double obtenerPrecioPorContratacion(Long idOferta, Integer diasAContratar) {
+		
+		Oferta oferta = encontrarOferta(idOferta);
+		
+		return oferta.getPrecioPorDia() * diasAContratar;
+	}
+
+	@Override
+	public void establecerOfertaContratada(Long idOferta) {
+		
+		Oferta oferta = encontrarOferta(idOferta);
+		
+		oferta.setEstado(EstadoOferta.CONTRATADA);
+		
+		repositorio.save(oferta);
+		
+	}
+	
+	private Oferta encontrarOferta(Long id) {
+		return repositorio.findById(id)
+				.orElseThrow(() -> new OfertaNoEncontradaExcepcion());
+	}
+
+	@Override
+	public void liberarOfertas(List<Long> ids) {
+		repositorio.liberarOfertas(ids);
+		
+	}
+
+	@Override
+	public List<Long> obtenerIdOfertas(Long propietarioId) {
+		
+		List<Long> idVehiculos = servicioVehiculo.obtenerVehiculosPropietario(propietarioId)
+				.stream()
+				.map(vehiculo -> vehiculo.getId())
+				.collect(Collectors.toList());
+		
+		return idVehiculos.stream()
+		        .map(idVehiculo -> repositorio.findAllByVehiculo_Id(idVehiculo)) 
+		        .flatMap(List::stream) 
+		        .map(Oferta::getId) 
+		        .toList();
+	}
+	
+	private OfertaDTO mapearOferta(Oferta oferta) {
+		OfertaDTO dto = mapper.toDto(oferta);
+		dto.setIdVehiculo(oferta.getVehiculo().getId());
+		dto.setVehiculo(servicioVehiculo.mapearVehiculo(oferta.getVehiculo()));
+	    dto.setValoraciones(
+	            repoValoraciones.findAllByOferta_Id(oferta.getId())
+	                    .stream()
+	                    .map(valo -> new ValoracionDTO(
+	                    		valo.getId(),
+	                    		valo.getUsuario().getId(),
+	                    		valo.getOferta().getId(),
+	                    		valo.getMensaje(),
+	                    		valo.getValoracion(),
+	                    		valo.getCreatedAt(),
+	                    		valo.getModifiedAt()
+	                    ))
+	                    .collect(Collectors.toList())
+	    );
+	    return dto;
+	}
+
+}
+.
+// ===== OfertaMapper.java ===== 
+package com.alquilatucoche.oferta.aplicacion.utiles;
+
+import org.mapstruct.BeanMapping;
+import org.mapstruct.Mapper;
+import org.mapstruct.Mapping;
+import org.mapstruct.MappingTarget;
+import org.mapstruct.NullValuePropertyMappingStrategy;
+
+import com.alquilatucoche.oferta.aplicacion.respuesta.OfertaDTO;
+import com.alquilatucoche.oferta.dominio.entidad.Oferta;
+import com.alquilatucoche.oferta.infraestructura.peticiones.PeticionCreacionOferta;
+import com.alquilatucoche.oferta.infraestructura.peticiones.PeticionModificarOferta;
+import com.alquilatucoche.vehiculos.aplicacion.utiles.VehiculoMapper;
+
+@Mapper(
+	    componentModel = "spring",
+	    uses = VehiculoMapper.class
+	)
+	public interface OfertaMapper {
+
+	    @Mapping(source = "vehiculo", target = "vehiculo")
+	    OfertaDTO toDto(Oferta oferta);
+
+	    @BeanMapping(
+	        nullValuePropertyMappingStrategy = NullValuePropertyMappingStrategy.IGNORE
+	    )
+	    void actualizarOfertaDesdePeticion(
+	        PeticionModificarOferta peticion,
+	        @MappingTarget Oferta oferta
+	    );
+
+	    Oferta crearOfertaDesdePeticion(
+	        PeticionCreacionOferta peticion
+	    );
+	}.
+// ===== EstadoOferta.java ===== 
+package com.alquilatucoche.oferta.dominio.entidad;
+
+public enum EstadoOferta {
+	
+	DISPONIBLE,
+	CONTRATADA,
+	BLOQUEADA
+
+}
+.
+// ===== Oferta.java ===== 
+package com.alquilatucoche.oferta.dominio.entidad;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.UpdateTimestamp;
+
+import com.alquilatucoche.reserva.dominio.entidad.Reserva;
+import com.alquilatucoche.vehiculos.dominio.entidad.Vehiculo;
+import com.fasterxml.jackson.annotation.JsonBackReference;
+import com.fasterxml.jackson.annotation.JsonManagedReference;
+
+import jakarta.persistence.CascadeType;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.OneToMany;
+import jakarta.persistence.Table;
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+@Setter
+@Getter
+@AllArgsConstructor
+@NoArgsConstructor
+@Entity
+@Table(name = "ofertas")
+public class Oferta {
+	
+	@Id
+	@GeneratedValue(strategy = GenerationType.IDENTITY)
+	private Long id;
+
+	@Column(nullable = false)
+	private EstadoOferta estado;
+
+	@Column(nullable = false)
+	private Double precioPorDia;
+	
+	@ManyToOne(fetch = FetchType.LAZY)
+	@JoinColumn(name = "vehiculo_id", nullable = false)
+	@JsonBackReference
+	private Vehiculo vehiculo;
+	
+	@OneToMany(mappedBy = "oferta", cascade = CascadeType.ALL, orphanRemoval = true)
+    @JsonManagedReference
+	private List<Reserva> reservas = new ArrayList<>();;
+	
+	@CreationTimestamp
+	private LocalDateTime createdAt;
+	
+	@UpdateTimestamp
+	private LocalDateTime modifiedAt;
+
+}
+.
+// ===== ServicioContratacion.java ===== 
+package com.alquilatucoche.oferta.dominio.servicio;
+
+import com.alquilatucoche.oferta.aplicacion.respuesta.ResultadoContratacion;
+import com.alquilatucoche.oferta.infraestructura.peticiones.PeticionContratacionOferta;
+import com.stripe.exception.StripeException;
+
+public interface ServicioContratacion {
+	
+	ResultadoContratacion contratarOferta(PeticionContratacionOferta peticion) throws StripeException;
+	
+	String alquiladoConExito() throws StripeException ;
+	
+	void terminarContrato();
+
+}
+.
+// ===== ServicioOferta.java ===== 
+package com.alquilatucoche.oferta.dominio.servicio;
+
+import java.util.List;
+
+import com.alquilatucoche.oferta.aplicacion.respuesta.OfertaDTO;
+import com.alquilatucoche.oferta.dominio.entidad.Oferta;
+import com.alquilatucoche.oferta.infraestructura.peticiones.FiltroBusquedaOfertas;
+import com.alquilatucoche.oferta.infraestructura.peticiones.PeticionCreacionOferta;
+import com.alquilatucoche.oferta.infraestructura.peticiones.PeticionModificarOferta;
+
+public interface ServicioOferta {
+	
+	OfertaDTO crearOferta(PeticionCreacionOferta peticion);
+	
+	String eliminarOferta(Long id);
+	
+	OfertaDTO modificarOferta(PeticionModificarOferta peticion, Long id);
+	
+	List<OfertaDTO> obtenerOfertas(FiltroBusquedaOfertas filtro);
+
+	OfertaDTO obtenerOferta(Long id);
+	
+	Double obtenerPrecioPorContratacion(Long idOferta, Integer diasAContratar);
+	
+	void establecerOfertaContratada(Long idOferta);
+	
+	void liberarOfertas(List<Long> ids);
+	
+	List<Long> obtenerIdOfertas(Long propietarioId);
+
+	List<OfertaDTO> misOfertas();
+	
+
+}
+.
+// ===== ControladorOfertas.java ===== 
+package com.alquilatucoche.oferta.infraestructura.controlador;
+
+import java.util.List;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.alquilatucoche.oferta.aplicacion.respuesta.OfertaDTO;
+import com.alquilatucoche.oferta.aplicacion.respuesta.ResultadoContratacion;
+import com.alquilatucoche.oferta.dominio.servicio.ServicioContratacion;
+import com.alquilatucoche.oferta.dominio.servicio.ServicioOferta;
+import com.alquilatucoche.oferta.infraestructura.peticiones.FiltroBusquedaOfertas;
+import com.alquilatucoche.oferta.infraestructura.peticiones.PeticionContratacionOferta;
+import com.alquilatucoche.oferta.infraestructura.peticiones.PeticionCreacionOferta;
+import com.alquilatucoche.oferta.infraestructura.peticiones.PeticionModificarOferta;
+import com.stripe.exception.StripeException;
+
+import lombok.RequiredArgsConstructor;
+
+@RestController
+@RequestMapping("/api/ofertas")
+@RequiredArgsConstructor
+public class ControladorOfertas {
+
+    private final ServicioOferta servicioOferta;
+    private final ServicioContratacion servicioContratacion;
+
+    @PostMapping("/crear")
+	public ResponseEntity<OfertaDTO> crearOferta(@RequestBody PeticionCreacionOferta peticion){
+		return ResponseEntity.status(HttpStatus.CREATED).body(servicioOferta.crearOferta(peticion));
+	}
+	
+	
+	@PutMapping("/modificar/{id}")
+	public ResponseEntity<OfertaDTO> modificarOferta(@RequestBody PeticionModificarOferta peticion, @PathVariable Long id){
+		return ResponseEntity.status(HttpStatus.OK).body(servicioOferta.modificarOferta(peticion, id));
+	}
+
+	
+	@DeleteMapping("/eliminarOferta/{id}")
+	public ResponseEntity<String> eliminarOferta(@PathVariable Long id){
+		return ResponseEntity.status(HttpStatus.ACCEPTED).body(servicioOferta.eliminarOferta(id));
+	}
+
+	
+	@PostMapping("/obtenerOfertas")
+	public ResponseEntity<List<OfertaDTO>> obtenerOfertas(@RequestBody FiltroBusquedaOfertas filtro){
+		return ResponseEntity.status(HttpStatus.CREATED).body(servicioOferta.obtenerOfertas(filtro));
+	}
+	
+	
+	@GetMapping("/obtenerOfertas")
+	public ResponseEntity<List<OfertaDTO>> obtenerOfertas(){
+		return ResponseEntity.status(HttpStatus.CREATED).body(servicioOferta.obtenerOfertas(null));
+	}
+
+	
+	@PostMapping("/contratarOferta")
+	public ResponseEntity<ResultadoContratacion> contratarOferta(@RequestBody PeticionContratacionOferta peticion) throws StripeException{
+		return ResponseEntity.status(HttpStatus.OK).body(servicioContratacion.contratarOferta(peticion));
+	}
+
+    @GetMapping("/{id}")
+    public ResponseEntity<OfertaDTO> getOferta(@PathVariable Long id) {
+        return ResponseEntity.ok(servicioOferta.obtenerOferta(id));
+    }
+
+    @GetMapping("/mis-ofertas")
+    public ResponseEntity<List<OfertaDTO>> misOfertas() {
+        return ResponseEntity.ok(servicioOferta.misOfertas());
+    }
+}
+.
+// ===== FiltroBusquedaOfertas.java ===== 
+package com.alquilatucoche.oferta.infraestructura.peticiones;
+
+import com.alquilatucoche.vehiculos.dominio.entidad.TipoVehiculo;
+
+import lombok.Getter;
+
+@Getter
+public class FiltroBusquedaOfertas {
+	
+	private TipoVehiculo tipoVehiculo;
+	
+	private String provincia;
+	
+	private Double precioMinimo;
+	
+	private Double precioMaximo;
+
+}
+.
+// ===== PeticionContratacionOferta.java ===== 
+package com.alquilatucoche.oferta.infraestructura.peticiones;
+
+import com.alquilatucoche.pagos.infraestructura.peticiones.DatosPagoOferta;
+
+import lombok.Getter;
+
+@Getter
+public class PeticionContratacionOferta {
+	
+	private String sessionId;
+	
+	private DatosPagoOferta datos;
+	
+	private Long reservaId;
+
+}
+.
+// ===== PeticionCreacionOferta.java ===== 
+package com.alquilatucoche.oferta.infraestructura.peticiones;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+@Getter
+@Setter
+@AllArgsConstructor
+@NoArgsConstructor
+public class PeticionCreacionOferta {
+	
+	private Double precioPorDia;
+	
+	private Long idVehiculo;
+
+}
+.
+// ===== PeticionModificarOferta.java ===== 
+package com.alquilatucoche.oferta.infraestructura.peticiones;
+
+import lombok.Getter;
+
+@Getter
+public class PeticionModificarOferta {
+	
+	private Long id;
+	
+	private Double precioPorDia;
+
+}
+.
+// ===== RepositorioOfertas.java ===== 
+package com.alquilatucoche.oferta.infraestructura.repositorio;
+
+import java.util.List;
+
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+import com.alquilatucoche.oferta.dominio.entidad.EstadoOferta;
+import com.alquilatucoche.oferta.dominio.entidad.Oferta;
+
+
+public interface RepositorioOfertas extends JpaRepository<Oferta, Long>{
+	
+	List<Oferta> findAllByEstado(EstadoOferta estado);
+	
+	@Modifying
+	@Query("""
+	    update Oferta o 
+	    set o.estado = com.alquilatucoche.oferta.dominio.entidad.EstadoOferta.DISPONIBLE
+	    where o.id in :ids 
+	    and o.estado = com.alquilatucoche.oferta.dominio.entidad.EstadoOferta.CONTRATADA
+	""")
+	void liberarOfertas(@Param("ids") List<Long> ids);
+
+	List<Oferta> findAllByVehiculo_Id(Long idVehiculo);
+
+}
+.
+// ===== ConfirmacionPago.java ===== 
+package com.alquilatucoche.pagos.aplicacion.respuesta;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+@Getter
+@Setter
+@AllArgsConstructor
+@NoArgsConstructor
+public class ConfirmacionPago {
+	
+	private String paymentIntent;
+	
+	private Long pagoId;
+
+}
+.
+// ===== ImporteNoAdecuadoException.java ===== 
+package com.alquilatucoche.pagos.aplicacion.respuesta;
+
+public class ImporteNoAdecuadoException extends RuntimeException{
+
+	/**
+	 * 
+	 */
+	private static final long serialVersionUID = 8407849562010718105L;
+
+	public ImporteNoAdecuadoException() {
+		super("El importe no es correcto");
+	}
+	
+	
+
+}
+.
+// ===== PagoNoEncontradoExcepcion.java ===== 
+package com.alquilatucoche.pagos.aplicacion.respuesta;
+
+public class PagoNoEncontradoExcepcion extends RuntimeException{
+
+	/**
+	 * 
+	 */
+	private static final long serialVersionUID = 3079554036857902251L;
+
+	public PagoNoEncontradoExcepcion() {
+		super("No se ha encontrado el pago");
+	}
+
+	
+}
+.
+// ===== StripeSessionDetails.java ===== 
+package com.alquilatucoche.pagos.aplicacion.respuesta;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+@Getter
+@Setter
+@AllArgsConstructor
+@NoArgsConstructor
+public class StripeSessionDetails {
+	
+	private String sessionId;
+	
+	private String url;
+
+}
+.
+// ===== ImplementacionServicioPago.java ===== 
+package com.alquilatucoche.pagos.aplicacion.servicio;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.stereotype.Service;
+
+import com.alquilatucoche.oferta.dominio.servicio.ServicioOferta;
+import com.alquilatucoche.pagos.aplicacion.respuesta.ImporteNoAdecuadoException;
+import com.alquilatucoche.pagos.aplicacion.respuesta.PagoNoEncontradoExcepcion;
+import com.alquilatucoche.pagos.aplicacion.respuesta.StripeSessionDetails;
+import com.alquilatucoche.pagos.dominio.entidad.PagoEnviado;
+import com.alquilatucoche.pagos.dominio.entidad.PagoRecibido;
+import com.alquilatucoche.pagos.dominio.entidad.TipoPago;
+import com.alquilatucoche.pagos.dominio.servicio.ServicioPago;
+import com.alquilatucoche.pagos.dominio.servicio.ServicioStripe;
+import com.alquilatucoche.pagos.infraestructura.peticiones.DatosPagoOferta;
+import com.alquilatucoche.pagos.infraestructura.peticiones.PeticionEmisionPago;
+import com.alquilatucoche.pagos.infraestructura.peticiones.PeticionRecepcionPago;
+import com.alquilatucoche.pagos.infraestructura.repositorio.RepositorioPagosEnviados;
+import com.alquilatucoche.pagos.infraestructura.repositorio.RepositorioPagosRecibidos;
+import com.alquilatucoche.pagos.aplicacion.respuesta.ConfirmacionPago;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.DetallesUsuarioDTO;
+import com.alquilatucoche.usuarios.dominio.servicio.ServicioUsuario;
+import com.stripe.Stripe;
+import com.stripe.exception.StripeException;
+import com.stripe.model.checkout.Session;
+
+import jakarta.annotation.PostConstruct;
+import jakarta.transaction.Transactional;
+import lombok.RequiredArgsConstructor;
+
+@Service
+@RequiredArgsConstructor
+public class ImplementacionServicioPago implements ServicioPago {
+
+    @Value("${stripe.secret.key}")
+    private String stripeSecretKey;
+
+    private final ServicioStripe servicioStripe;
+
+    private final RepositorioPagosRecibidos repositorioPagosRecibidos;
+
+    private final RepositorioPagosEnviados repositorioPagosEnviados;
+
+    private final ServicioOferta servicioOferta;
+
+    private final ServicioUsuario servicioUsuario;
+
+    @PostConstruct
+    public void init() {
+        Stripe.apiKey = stripeSecretKey;
+    }
+
+    @Override
+    public StripeSessionDetails recibirPago(DatosPagoOferta datos) throws StripeException {
+
+        String idStripeCliente =
+                servicioStripe.crearCliente(servicioUsuario.miInformacion());
+
+        Double precio =
+                servicioOferta.obtenerPrecioPorContratacion(
+                        datos.getOfertaId(),
+                        datos.getDiasContratados()
+                ) * 100;
+
+        PeticionRecepcionPago peticion = PeticionRecepcionPago.builder()
+                .idCliente(servicioUsuario.miInformacion().getId().toString())
+                .idStripeCliente(idStripeCliente)
+                .ofertaId(datos.getOfertaId())
+                .precio(precio)
+
+                // URLs reales frontend
+                .urlExito("http://192.168.0.15:3000/success.html?session_id={CHECKOUT_SESSION_ID}")
+                .urlFallo("http://192.168.0.15:3000/error.html")
+
+                .build();
+
+        Session session = Session.create(
+                servicioStripe.crearSesion(peticion)
+        );
+
+        return new StripeSessionDetails(
+                session.getId(),
+                session.getUrl()
+        );
+    }
+
+    @Override
+    @Transactional
+    public String enviarPago(PeticionEmisionPago peticion)
+            throws StripeException {
+
+        if (!servicioStripe.comprobacionCuentaValida(
+                peticion.getPropietarioStripeId())) {
+
+            return "El usuario destino no tiene una cuenta válida para recibir el pago";
+        }
+
+        PagoRecibido pagoRecibido =
+                repositorioPagosRecibidos
+                        .findByPaymentIntentId(peticion.getPaymentIntent())
+                        .orElseThrow(PagoNoEncontradoExcepcion::new);
+
+        Long precioAPagar =
+                Math.round(pagoRecibido.getImporte() / 1.1);
+
+        String transferId =
+                servicioStripe.transfirACuenta(
+                        peticion,
+                        precioAPagar
+                );
+
+        PagoEnviado pagoEnviado = PagoEnviado.builder()
+                .tipoPago(TipoPago.ENVIADO)
+                .transferId(transferId)
+                .paymentIntentId(pagoRecibido.getPaymentIntentId())
+                .importe(precioAPagar)
+                .build();
+
+        repositorioPagosEnviados.save(pagoEnviado);
+
+        return "Resultado Exitoso";
+    }
+
+    @Override
+    public ConfirmacionPago confirmarPago(
+            String sessionId,
+            Long usuarioId,
+            Long precio
+    ) throws StripeException {
+
+        Session session = Session.retrieve(sessionId);
+
+        if (!"complete".equals(session.getStatus())) {
+            throw new RuntimeException("El pago no se ha completado");
+        }
+
+        String paymentIntentId = session.getPaymentIntent();
+
+        Long importe = session.getAmountTotal();
+
+        if (!importe.equals(precio * 100)) {
+            throw new ImporteNoAdecuadoException();
+        }
+        
+		Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+		
+		DetallesUsuarioDTO detallesUsuario = (DetallesUsuarioDTO) auth.getPrincipal();
+
+        PagoRecibido pago = PagoRecibido.builder()
+                .usuarioId(detallesUsuario.getId())
+                .paymentIntentId(paymentIntentId)
+                .sessionId(sessionId)
+                .importe(importe)
+                .build();
+
+        repositorioPagosRecibidos.save(pago);
+
+        return new ConfirmacionPago(paymentIntentId, pago.getId());
+    }
+}.
+// ===== ImplementacionServicioStripe.java ===== 
+package com.alquilatucoche.pagos.aplicacion.servicio;
+
+import org.springframework.stereotype.Service;
+
+import com.alquilatucoche.pagos.dominio.servicio.ServicioStripe;
+import com.alquilatucoche.pagos.infraestructura.peticiones.PeticionEmisionPago;
+import com.alquilatucoche.pagos.infraestructura.peticiones.PeticionRecepcionPago;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.UsuarioDTO;
+import com.stripe.exception.StripeException;
+import com.stripe.model.Account;
+import com.stripe.model.AccountLink;
+import com.stripe.model.Customer;
+import com.stripe.model.Transfer;
+import com.stripe.param.AccountCreateParams;
+import com.stripe.param.AccountLinkCreateParams;
+import com.stripe.param.CustomerCreateParams;
+import com.stripe.param.TransferCreateParams;
+import com.stripe.param.checkout.SessionCreateParams;
+
+@Service
+public class ImplementacionServicioStripe implements ServicioStripe{
+
+	@Override
+	public String crearCliente(UsuarioDTO usuario) throws StripeException {
+		CustomerCreateParams params = CustomerCreateParams.builder()
+                .setName(usuario.getNombre() + " " + usuario.getApellidos())
+                .setEmail(usuario.getEmail())
+                .build();
+
+        Customer customer = Customer.create(params);
+        return customer.getId();
+	}
+
+	@Override
+	public String crearCuentaConexion(UsuarioDTO usuario) throws StripeException {
+		AccountCreateParams params = AccountCreateParams.builder()
+	            .setType(AccountCreateParams.Type.EXPRESS)
+	            .setEmail(usuario.getEmail())
+	            .build();
+
+	    Account account = Account.create(params);
+	    return account.getId(); 
+	}
+	
+	@Override
+	public String crearOnboardingLink(String accountId) throws StripeException {
+
+	    AccountLinkCreateParams params = AccountLinkCreateParams.builder()
+	            .setAccount(accountId)
+	            .setRefreshUrl("https://tuapp.com/onboarding/retry")
+	            .setReturnUrl("https://tuapp.com/onboarding/completed")
+	            .setType(AccountLinkCreateParams.Type.ACCOUNT_ONBOARDING)
+	            .build();
+
+	    AccountLink link = AccountLink.create(params);
+
+	    return link.getUrl(); // link al que redirigir al propietario
+	}
+	
+	@Override
+	public boolean comprobacionCuentaValida(String idCuenta) throws StripeException {
+		Account account = Account.retrieve(idCuenta);
+
+		return account.getChargesEnabled() && account.getPayoutsEnabled();
+	}
+
+	@Override
+	public SessionCreateParams crearSesion(PeticionRecepcionPago peticion) {
+		return SessionCreateParams.builder()
+                .setMode(SessionCreateParams.Mode.PAYMENT)
+                .setBillingAddressCollection(SessionCreateParams.BillingAddressCollection.REQUIRED)
+                .setCustomer(peticion.getIdStripeCliente())
+                .setSuccessUrl(peticion.getUrlExito())
+                .setCancelUrl(peticion.getUrlFallo())
+                .addLineItem(
+                        SessionCreateParams.LineItem.builder()
+                                .setQuantity(1L)
+                                .setPriceData(
+                                        SessionCreateParams.LineItem.PriceData.builder()
+                                                .setCurrency("EUR")
+                                                .setUnitAmount(Math.round(peticion.getPrecio()))
+                                                .setProductData(
+                                                        SessionCreateParams.LineItem.PriceData.ProductData.builder()
+                                                                .setName("Alquiler de vehículo")
+                                                                .setDescription("Id Oferta: " + peticion.getOfertaId() + "Id Cliente: " + peticion.getIdCliente())
+                                                                .build()
+                                                )
+                                                .build()
+                                )
+                                .build()
+                )
+                .build();
+	}
+	
+    @Override
+    public String transfirACuenta(PeticionEmisionPago peticion, Long cantidad) throws StripeException {
+
+        TransferCreateParams params = TransferCreateParams.builder()
+                .setAmount(cantidad)          
+                .setCurrency("EUR")
+                .setDestination(peticion.getPropietarioStripeId()) // cuenta stripe del propietario
+                .setSourceTransaction(peticion.getPaymentIntent()) // opcional, enlaza la operación
+                .build();
+
+        Transfer transfer = Transfer.create(params);
+        return transfer.getId();
+    }
+
+}
+.
+// ===== PagoEnviado.java ===== 
+package com.alquilatucoche.pagos.dominio.entidad;
+
+import java.time.LocalDateTime;
+
+import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.UpdateTimestamp;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+@Entity
+@Table(name = "pagos_enviados")
+@AllArgsConstructor
+@NoArgsConstructor
+@Getter
+@Setter
+@Builder
+public class PagoEnviado {
+	
+	@Id
+	@GeneratedValue(strategy = GenerationType.IDENTITY)
+	private Long id;
+
+	@Enumerated(EnumType.STRING)
+	@Column(nullable = false)
+	private TipoPago tipoPago;
+
+	@Column(nullable = false)
+	private String transferId;
+
+	@Column(nullable = false)
+	private String paymentIntentId;
+
+	@Column(nullable = false)
+	private Long importe;
+	
+	@CreationTimestamp
+	private LocalDateTime fechaCreacion;
+	
+	@UpdateTimestamp
+	private LocalDateTime fechaModificacion;
+
+
+}
+.
+// ===== PagoRecibido.java ===== 
+package com.alquilatucoche.pagos.dominio.entidad;
+
+import java.time.LocalDateTime;
+
+import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.UpdateTimestamp;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+
+@Getter
+@Setter
+@AllArgsConstructor
+@NoArgsConstructor
+@Builder
+@Entity
+@Table(name = "pagos_recibidos")
+public class PagoRecibido {
+	
+	@Id
+	@GeneratedValue(strategy = GenerationType.IDENTITY)
+	private Long id;
+
+	@Column(nullable = false)
+	private Long usuarioId;
+
+	@Column(nullable = false)
+	private String sessionId;
+
+	@Column(nullable = false)
+	private String paymentIntentId;
+
+	@Column(nullable = false)
+	private Long importe;
+	
+	@CreationTimestamp
+	private LocalDateTime fechaCreacion;
+	
+	@UpdateTimestamp
+	private LocalDateTime fechaModificacion;
+
+}
+.
+// ===== TipoPago.java ===== 
+package com.alquilatucoche.pagos.dominio.entidad;
+
+public enum TipoPago {
+	ENVIADO,
+	DEVUELTO
+
+}
+.
+// ===== ServicioPago.java ===== 
+package com.alquilatucoche.pagos.dominio.servicio;
+
+import com.alquilatucoche.pagos.aplicacion.respuesta.StripeSessionDetails;
+import com.alquilatucoche.pagos.infraestructura.peticiones.DatosPagoOferta;
+import com.alquilatucoche.pagos.infraestructura.peticiones.PeticionEmisionPago;
+import com.alquilatucoche.pagos.aplicacion.respuesta.ConfirmacionPago;
+import com.stripe.exception.StripeException;
+
+public interface ServicioPago {
+	
+	StripeSessionDetails recibirPago(DatosPagoOferta datos) throws StripeException;
+	
+	String enviarPago(PeticionEmisionPago peticion) throws StripeException;
+	
+	ConfirmacionPago confirmarPago(String sessionId, Long transaccionId, Long precio) throws StripeException;
+
+}
+.
+// ===== ServicioStripe.java ===== 
+package com.alquilatucoche.pagos.dominio.servicio;
+
+import com.alquilatucoche.pagos.infraestructura.peticiones.PeticionEmisionPago;
+import com.alquilatucoche.pagos.infraestructura.peticiones.PeticionRecepcionPago;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.UsuarioDTO;
+import com.stripe.exception.StripeException;
+
+import com.stripe.param.checkout.SessionCreateParams;
+
+public interface ServicioStripe {
+	
+	String crearCliente(UsuarioDTO usuario) throws StripeException;
+	
+	//creacion de cuenta Stripe para el propietario
+	String crearCuentaConexion(UsuarioDTO usuario) throws StripeException;
+
+	//redirigir al propietario a la web de stripe para que registre su numero de cuenta
+	String crearOnboardingLink(String accountId) throws StripeException;
+
+	boolean comprobacionCuentaValida(String idCuenta) throws StripeException;
+
+	SessionCreateParams crearSesion(PeticionRecepcionPago peticion);
+
+	String transfirACuenta(PeticionEmisionPago peticion, Long cantidad) throws StripeException;
+
+}
+.
+// ===== ControladorPagos.java ===== 
+package com.alquilatucoche.pagos.infraestructura.controlador;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.alquilatucoche.pagos.aplicacion.respuesta.StripeSessionDetails;
+import com.alquilatucoche.pagos.dominio.servicio.ServicioPago;
+import com.alquilatucoche.pagos.infraestructura.peticiones.DatosConfirmarPago;
+import com.alquilatucoche.pagos.infraestructura.peticiones.DatosPagoOferta;
+import com.alquilatucoche.pagos.aplicacion.respuesta.ConfirmacionPago;
+import com.stripe.exception.StripeException;
+
+import lombok.RequiredArgsConstructor;
+
+@RestController
+@RequiredArgsConstructor
+@RequestMapping("/api/pagos")
+public class ControladorPagos {
+
+    private final ServicioPago servicioPago;
+
+    @PostMapping("/recibirPago")
+    public ResponseEntity<StripeSessionDetails> recibirPago(@RequestBody DatosPagoOferta datos) throws StripeException {
+        return ResponseEntity.status(HttpStatus.OK).body(servicioPago.recibirPago(datos));
+    }
+    
+    @PostMapping("/confirmarPago")
+    public ResponseEntity<ConfirmacionPago> confirmarPago(@RequestBody DatosConfirmarPago datos) throws StripeException {
+        return ResponseEntity.status(HttpStatus.OK).body(servicioPago.confirmarPago(datos.getSessionId(), datos.getUsuarioId(), datos.getPrecio()));
+    }
+}
+.
+// ===== DatosConfirmarPago.java ===== 
+package com.alquilatucoche.pagos.infraestructura.peticiones;
+
+import lombok.Getter;
+
+@Getter
+public class DatosConfirmarPago {
+	
+    private String sessionId;
+    private Long usuarioId;
+    private Long precio; 
+
+}
+.
+// ===== DatosPagoOferta.java ===== 
+package com.alquilatucoche.pagos.infraestructura.peticiones;
+
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+
+@Builder
+@Getter
+@Setter
+@AllArgsConstructor
+@NoArgsConstructor
+public class DatosPagoOferta {
+	
+	private Long ofertaId;
+	
+	private Integer diasContratados;
+	
+	private Long usuarioId;
+
+}
+.
+// ===== PeticionEmisionPago.java ===== 
+package com.alquilatucoche.pagos.infraestructura.peticiones;
+
+import lombok.Builder;
+import lombok.Getter;
+import lombok.Setter;
+
+@Getter
+@Setter
+@Builder
+public class PeticionEmisionPago {
+	
+    private String propietarioStripeId;
+    private String paymentIntent;
+
+}
+.
+// ===== PeticionRecepcionPago.java ===== 
+package com.alquilatucoche.pagos.infraestructura.peticiones;
+
+import lombok.Builder;
+import lombok.Getter;
+import lombok.Setter;
+
+@Getter
+@Setter
+@Builder
+public class PeticionRecepcionPago {
+	
+	private Long ofertaId;
+	
+	private Double precio;
+	
+	private String urlExito;
+	
+	private String urlFallo;
+	
+	private String idStripeCliente;
+	
+	private String idCliente;
+
+}
+.
+// ===== RepositorioPagosEnviados.java ===== 
+package com.alquilatucoche.pagos.infraestructura.repositorio;
+
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import com.alquilatucoche.pagos.dominio.entidad.PagoEnviado;
+
+public interface RepositorioPagosEnviados extends JpaRepository<PagoEnviado, Long>{
+
+}
+.
+// ===== RepositorioPagosRecibidos.java ===== 
+package com.alquilatucoche.pagos.infraestructura.repositorio;
+
+
+import java.util.Optional;
+
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import com.alquilatucoche.pagos.dominio.entidad.PagoRecibido;
+
+public interface RepositorioPagosRecibidos extends JpaRepository<PagoRecibido, Long>{
+	
+
+	Optional<PagoRecibido> findByPaymentIntentId(String paymentIntent);
+}
+.
+// ===== ReservaDTO.java ===== 
+package com.alquilatucoche.reserva.aplicacion.respuesta;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+
+import org.hibernate.annotations.CreationTimestamp;
+
+import com.alquilatucoche.oferta.dominio.entidad.EstadoOferta;
+import com.alquilatucoche.pagos.dominio.entidad.PagoRecibido;
+import com.alquilatucoche.reserva.dominio.entidad.EstadoReserva;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+@AllArgsConstructor
+@NoArgsConstructor
+@Getter
+@Setter
+public class ReservaDTO {
+	
+	private Long id;
+
+	@Enumerated(EnumType.STRING)
+	@Column(nullable = false)
+	private EstadoReserva estado;
+	
+	private PagoRecibido pago;
+
+	private LocalDate fechaInicio;
+	
+	private LocalDate fechaFin;
+	
+	private Long ofertaId;
+	
+	@CreationTimestamp
+	private LocalDateTime fechaCreacion;
+
+}
+.
+// ===== ReservaNoEncontradaException.java ===== 
+package com.alquilatucoche.reserva.aplicacion.respuesta;
+
+public class ReservaNoEncontradaException extends RuntimeException{
+
+	public ReservaNoEncontradaException() {
+		super("Reserva no encontrada");
+	}
+
+}
+.
+// ===== ImplementacionServicioReserva.java ===== 
+package com.alquilatucoche.reserva.aplicacion.servicio;
+
+import java.time.LocalDate;
+import java.util.List;
+import java.util.stream.Collectors;
+
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.alquilatucoche.oferta.aplicacion.respuesta.excepcion.OfertaNoEncontradaExcepcion;
+import com.alquilatucoche.oferta.dominio.entidad.Oferta;
+import com.alquilatucoche.oferta.infraestructura.repositorio.RepositorioOfertas;
+import com.alquilatucoche.pagos.aplicacion.respuesta.PagoNoEncontradoExcepcion;
+import com.alquilatucoche.pagos.aplicacion.servicio.ImplementacionServicioPago;
+import com.alquilatucoche.pagos.dominio.entidad.PagoRecibido;
+import com.alquilatucoche.pagos.infraestructura.repositorio.RepositorioPagosRecibidos;
+import com.alquilatucoche.reserva.aplicacion.respuesta.ReservaDTO;
+import com.alquilatucoche.reserva.aplicacion.respuesta.ReservaNoEncontradaException;
+import com.alquilatucoche.reserva.aplicacion.utiles.ReservaMapper;
+import com.alquilatucoche.reserva.dominio.entidad.EstadoReserva;
+import com.alquilatucoche.reserva.dominio.entidad.Reserva;
+import com.alquilatucoche.reserva.dominio.servicio.ServicioReserva;
+import com.alquilatucoche.reserva.infraestructura.peticiones.PeticionCrearReserva;
+import com.alquilatucoche.reserva.infraestructura.peticiones.PeticionModificarReserva;
+import com.alquilatucoche.reserva.infraestructura.repositorio.RepositorioReserva;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.DetallesUsuarioDTO;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.excepciones.UsuarioNoEncontradoExcepcion;
+import com.alquilatucoche.usuarios.dominio.entidad.Propietario;
+import com.alquilatucoche.usuarios.dominio.entidad.Usuario;
+import com.alquilatucoche.usuarios.infrastructura.repositorio.RepositorioUsuario;
+
+import lombok.RequiredArgsConstructor;
+
+@Service
+@RequiredArgsConstructor
+public class ImplementacionServicioReserva implements ServicioReserva{
+	
+	private final RepositorioReserva repositorio;
+
+	private final ReservaMapper mapper;
+	
+	private final RepositorioPagosRecibidos repoPago;
+	
+	private final RepositorioOfertas repoOfertas;
+	
+	private final RepositorioUsuario repoUsuario;
+	
+	@Override
+	public ReservaDTO crearReserva(PeticionCrearReserva peticion) {
+		
+		Reserva reserva = mapper.crearReservaDesdePeticion(peticion);
+		
+		reserva.setEstado(EstadoReserva.PENDIENTE);
+		
+		Oferta oferta = repoOfertas.findById(peticion.getOfertaId())
+				.orElseThrow(() -> new OfertaNoEncontradaExcepcion());
+		
+		reserva.setOferta(oferta);
+		
+		Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+		
+		DetallesUsuarioDTO detallesUsuario = (DetallesUsuarioDTO) auth.getPrincipal();
+		
+		Usuario user = repoUsuario.findById(detallesUsuario.getId()).orElseThrow(() -> new UsuarioNoEncontradoExcepcion());
+		
+		reserva.setUsuario(user);
+		
+		repositorio.save(reserva);
+		
+		return mapearReserva(reserva);
+	}
+
+	@Override
+	public String eliminarReserva(Long id) {
+		repositorio.deleteById(id);
+		return "Reserva eliminada con éxito";
+	}
+
+	@Override
+	public ReservaDTO modificarReserva(PeticionModificarReserva peticion) {
+		
+		Reserva reserva = getReserva(peticion.getId());
+		
+		mapper.actualizarReservaDesdePeticion(peticion, reserva);
+		
+		repositorio.save(reserva);
+		
+		return mapearReserva(reserva);
+	}
+
+	@Override
+	public ReservaDTO obtenerReserva(Long id) {
+		Reserva reserva = getReserva(id);
+		return mapper.toDto(reserva);
+		
+	}
+	
+	private Reserva getReserva(Long id) {
+		return repositorio.findById(id)
+				.orElseThrow(() -> new ReservaNoEncontradaException());
+	}
+
+	@Override
+	public List<ReservaDTO> obtenerReservas(Long usuarioId) {
+
+	    if (usuarioId == null || usuarioId == 0L) {
+
+	        Authentication auth = SecurityContextHolder
+	                .getContext()
+	                .getAuthentication();
+
+	        DetallesUsuarioDTO detallesUsuario =
+	                (DetallesUsuarioDTO) auth.getPrincipal();
+
+	        usuarioId = detallesUsuario.getId();
+	    }
+
+	    Long finalUsuarioId = usuarioId;
+
+	    return repositorio.findAll()
+	            .stream()
+	            .filter(res -> {
+
+	                Long pagoId = res.getPagoId();
+
+	                PagoRecibido pago = repoPago.findById(pagoId)
+	                        .orElseThrow(ReservaNoEncontradaException::new);
+
+	                Long userId = pago.getUsuarioId();
+
+	                return userId.equals(finalUsuarioId);
+	            })
+	            .map(this::mapearReserva)
+	            .collect(Collectors.toList());
+	}
+	
+	@Override
+	public List<LocalDate> encontrarFechasYaReservadas(Long vehiculoId) {
+
+	    return repositorio.findAllByEstado(EstadoReserva.PENDIENTE)
+	            .stream()
+	            .filter(reserva -> reserva.getOferta().getVehiculo().getId() == vehiculoId)
+	            .flatMap(reserva ->
+	                    reserva.getFechaInicio()
+	                            .datesUntil(reserva.getFechaFin().plusDays(1))
+	            )
+	            .toList();
+	}
+	
+    @Scheduled(cron = "0 0 0 * * *") // todos los días a las 00:00
+    @Transactional
+    public void actualizarReservasPendientes() {
+
+        LocalDate hoy = LocalDate.now();
+
+        List<Reserva> reservas = repositorio.findAllByEstado(EstadoReserva.PENDIENTE);
+
+        reservas.stream()
+                .filter(reserva ->
+                        !reserva.getFechaInicio().isAfter(hoy)
+                )
+                .forEach(reserva -> {
+                    reserva.setEstado(EstadoReserva.EJECUTANDO);
+                    repositorio.save(reserva);
+                });
+    }
+    
+    @Scheduled(cron = "0 0 0 * * *") // todos los días a las 00:00
+    @Transactional
+    public void terminarReservas() {
+
+        LocalDate hoy = LocalDate.now();
+
+        List<Reserva> reservas = repositorio.findAllByEstado(EstadoReserva.EJECUTANDO);
+
+        reservas.stream()
+                .filter(reserva ->
+                        !reserva.getFechaFin().isAfter(hoy)
+                )
+                .forEach(reserva -> {
+                    reserva.setEstado(EstadoReserva.ACABADA);
+                    repositorio.save(reserva);
+                });
+    }
+
+
+	@Override
+	public ReservaDTO cambiarEstado(EstadoReserva estado, Long idReserva) {
+		Reserva res = getReserva(idReserva);
+		res.setEstado(estado);
+		repositorio.save(res);
+		
+		return mapearReserva(res);
+	}
+
+	@Override
+	public List<Long> obtenerIdOfertasCaducadas() {
+		return repositorio.findAllByEstado(EstadoReserva.ACABADA).stream()
+				.map(res -> res.getOferta().getId())
+				.collect(Collectors.toList());
+	}
+	
+	private ReservaDTO mapearReserva(Reserva reserva) {
+		ReservaDTO dto = mapper.toDto(reserva);
+		dto.setOfertaId(reserva.getOferta().getId());
+		dto.setPago(repoPago.findById(reserva.getPagoId()).orElseThrow(()-> new PagoNoEncontradoExcepcion()));
+		return dto;
+	}
+
+
+}
+.
+// ===== ReservaMapper.java ===== 
+package com.alquilatucoche.reserva.aplicacion.utiles;
+
+import org.mapstruct.BeanMapping;
+import org.mapstruct.Mapper;
+import org.mapstruct.MappingTarget;
+import org.mapstruct.NullValuePropertyMappingStrategy;
+
+import com.alquilatucoche.reserva.aplicacion.respuesta.ReservaDTO;
+import com.alquilatucoche.reserva.dominio.entidad.Reserva;
+import com.alquilatucoche.reserva.infraestructura.peticiones.PeticionCrearReserva;
+import com.alquilatucoche.reserva.infraestructura.peticiones.PeticionModificarReserva;
+
+@Mapper(componentModel = "spring")
+public interface ReservaMapper {
+	
+	ReservaDTO toDto(Reserva reserva);
+	
+	@BeanMapping(nullValuePropertyMappingStrategy = NullValuePropertyMappingStrategy.IGNORE)
+	void actualizarReservaDesdePeticion(PeticionModificarReserva peticion, @MappingTarget Reserva reserva);
+	
+	Reserva crearReservaDesdePeticion(PeticionCrearReserva peticion);
+
+}
+.
+// ===== EstadoReserva.java ===== 
+package com.alquilatucoche.reserva.dominio.entidad;
+
+public enum EstadoReserva {
+	
+	PENDIENTE,
+	EJECUTANDO,
+	ACABADA
+
+}
+.
+// ===== Reserva.java ===== 
+package com.alquilatucoche.reserva.dominio.entidad;
+
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+
+import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.UpdateTimestamp;
+
+import com.alquilatucoche.oferta.dominio.entidad.Oferta;
+import com.alquilatucoche.usuarios.dominio.entidad.Usuario;
+import com.alquilatucoche.vehiculos.dominio.entidad.Vehiculo;
+import com.fasterxml.jackson.annotation.JsonBackReference;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.Table;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+@Entity
+@Table(name = "reservas")
+@AllArgsConstructor
+@NoArgsConstructor
+@Getter
+@Setter
+@Builder
+public class Reserva {
+
+	@Id
+	@GeneratedValue(strategy = GenerationType.IDENTITY)
+	private Long id;
+
+	@Enumerated(EnumType.STRING)
+	@Column(nullable = false)
+	private EstadoReserva estado;
+	
+	@Column(nullable = false)
+	private Long pagoId;
+	
+	@ManyToOne(fetch = FetchType.LAZY)
+	@JoinColumn(name = "cliente_id", nullable = false)
+	@JsonBackReference
+	private Usuario usuario;
+	
+	@ManyToOne(fetch = FetchType.LAZY)
+	@JoinColumn(name = "oferta_id", nullable = false)
+	@JsonBackReference
+	private Oferta oferta;
+
+	@Column(nullable = false)
+	private LocalDate fechaInicio;
+
+	@Column(nullable = false)
+	private LocalDate fechaFin;
+	
+	@CreationTimestamp
+	private LocalDateTime fechaCreacion;
+	
+	@UpdateTimestamp
+	private LocalDateTime fechaModificacion;
+}
+.
+// ===== ServicioReserva.java ===== 
+package com.alquilatucoche.reserva.dominio.servicio;
+
+import java.time.LocalDate;
+import java.util.List;
+
+import com.alquilatucoche.reserva.aplicacion.respuesta.ReservaDTO;
+import com.alquilatucoche.reserva.dominio.entidad.EstadoReserva;
+import com.alquilatucoche.reserva.infraestructura.peticiones.PeticionCrearReserva;
+import com.alquilatucoche.reserva.infraestructura.peticiones.PeticionModificarReserva;
+
+public interface ServicioReserva {
+	
+	ReservaDTO crearReserva (PeticionCrearReserva peticion);
+	
+	String eliminarReserva(Long id);
+	
+	ReservaDTO modificarReserva(PeticionModificarReserva peticion);
+	
+	ReservaDTO obtenerReserva(Long id);
+	
+	List<ReservaDTO> obtenerReservas(Long usuarioId);
+	
+	ReservaDTO cambiarEstado(EstadoReserva estado, Long idReserva);
+
+	List<Long> obtenerIdOfertasCaducadas();
+
+	List<LocalDate> encontrarFechasYaReservadas(Long vehiculoId);
+
+}
+.
+// ===== ControladorReserva.java ===== 
+package com.alquilatucoche.reserva.infraestructura.controlador;
+
+import java.time.LocalDate;
+import java.util.List;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.alquilatucoche.reserva.aplicacion.respuesta.ReservaDTO;
+import com.alquilatucoche.reserva.dominio.servicio.ServicioReserva;
+import com.alquilatucoche.reserva.infraestructura.peticiones.PeticionCrearReserva;
+import com.alquilatucoche.reserva.infraestructura.peticiones.PeticionModificarReserva;
+
+import lombok.RequiredArgsConstructor;
+
+@RestController
+@RequestMapping("api/reservas")
+@RequiredArgsConstructor
+public class ControladorReserva {
+	
+	private final ServicioReserva servicio;
+	
+	@PostMapping("/crear")
+	public ResponseEntity<ReservaDTO> crearReserva(@RequestBody PeticionCrearReserva peticion){
+		return ResponseEntity.status(HttpStatus.CREATED).body(servicio.crearReserva(peticion));
+	}
+	
+	
+	@PutMapping("/modificarReserva")
+	public ResponseEntity<ReservaDTO> modificarReserva(@RequestBody PeticionModificarReserva peticion){
+		return ResponseEntity.status(HttpStatus.OK).body(servicio.modificarReserva(peticion));
+	}
+
+	
+	@DeleteMapping("/eliminarReserva")
+	public ResponseEntity<String> eliminarReserva(@RequestBody Long id){
+		return ResponseEntity.status(HttpStatus.ACCEPTED).body(servicio.eliminarReserva(id));
+	}
+
+	@GetMapping("/fechasReservadas/{vehiculoId}")
+	public ResponseEntity<List<LocalDate>> fechasReservadas(@PathVariable Long vehiculoId){
+		return ResponseEntity.status(HttpStatus.ACCEPTED).body(servicio.encontrarFechasYaReservadas(vehiculoId));
+	}
+	
+	@GetMapping("/obtenerReserva/{id}")
+	public ResponseEntity<ReservaDTO> obtenerReserva(@PathVariable Long id){
+		return ResponseEntity.status(HttpStatus.ACCEPTED).body(servicio.obtenerReserva(id));
+	}
+	
+	@GetMapping("/usuario")
+	public ResponseEntity<List<ReservaDTO>> obtenerReservasUsuario(){
+		return ResponseEntity.status(HttpStatus.ACCEPTED).body(servicio.obtenerReservas(null));
+	}
+
+}
+.
+// ===== PeticionCrearReserva.java ===== 
+package com.alquilatucoche.reserva.infraestructura.peticiones;
+
+import java.time.LocalDate;
+
+import com.alquilatucoche.reserva.dominio.entidad.EstadoReserva;
+
+import lombok.Getter;
+
+@Getter
+public class PeticionCrearReserva {
+
+	private EstadoReserva estadoReserva;
+	
+	private Long pagoId;
+
+	private LocalDate fechaInicio;
+	
+	private LocalDate fechaFin;
+	
+	private Long ofertaId;
+
+}
+.
+// ===== PeticionModificarReserva.java ===== 
+package com.alquilatucoche.reserva.infraestructura.peticiones;
+
+import java.time.LocalDate;
+
+import com.alquilatucoche.reserva.dominio.entidad.EstadoReserva;
+
+import lombok.Getter;
+
+@Getter
+public class PeticionModificarReserva {
+	
+	private Long id;
+
+	private EstadoReserva estadoReserva;
+
+	private LocalDate fechaInicio;
+	
+	private LocalDate fechaFin;
+
+}
+.
+// ===== RepositorioReserva.java ===== 
+package com.alquilatucoche.reserva.infraestructura.repositorio;
+
+import java.time.LocalDate;
+import java.util.List;
+
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.stereotype.Repository;
+
+import com.alquilatucoche.reserva.dominio.entidad.EstadoReserva;
+import com.alquilatucoche.reserva.dominio.entidad.Reserva;
+
+@Repository
+public interface RepositorioReserva extends JpaRepository<Reserva, Long>{
+
+	List<Reserva> findAllByEstado(EstadoReserva estado);
+}
+.
+// ===== DetallesUsuarioDTO.java ===== 
+package com.alquilatucoche.usuarios.aplicacion.respuesta;
+
+import java.util.Collection;
+import java.util.List;
+
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.userdetails.UserDetails;
+
+import lombok.Builder;
+
+@Builder
+public class DetallesUsuarioDTO implements UserDetails{
+
+	private static final long serialVersionUID = -6993881807220966822L;
+	private Long id;
+	private String email;
+	private String password;
+	private List<SimpleGrantedAuthority> roles;
+
+	@Override
+	public Collection<? extends GrantedAuthority> getAuthorities() {
+
+		return roles;
+	}
+	
+	public Long getId() {
+        return id;
+    }
+
+	@Override
+	public String getPassword() {
+		return password;
+	}
+
+	@Override
+	public String getUsername() {
+		return email;
+	}
+
+}
+.
+// ===== LoginDTO.java ===== 
+package com.alquilatucoche.usuarios.aplicacion.respuesta;
+
+import lombok.Builder;
+import lombok.Getter;
+
+@Getter
+@Builder
+public class LoginDTO {
+	
+	private UsuarioDTO user;
+	
+	private String token;
+
+}
+.
+// ===== PropietarioDTO.java ===== 
+package com.alquilatucoche.usuarios.aplicacion.respuesta;
+
+import java.util.List;
+
+import com.alquilatucoche.reserva.aplicacion.respuesta.ReservaDTO;
+import com.alquilatucoche.valoracion.aplicacion.respuesta.ValoracionDTO;
+import com.alquilatucoche.vehiculos.aplicacion.respuesta.VehiculoDTO;
+
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+import lombok.experimental.SuperBuilder;
+
+@Getter
+@Setter
+@NoArgsConstructor
+@SuperBuilder
+public class PropietarioDTO extends UsuarioDTO {
+	
+	private Long id;
+	
+	private String nombre;
+	
+	private String apellidos;
+	
+	private String genero;
+	
+	private String direccion;
+	
+	private String provincia;
+	
+	private String email;
+	
+	private String numeroTelefono;
+
+	private byte[] imagenPerfil;
+    private List<VehiculoDTO> vehiculos;
+    private String cuenta;
+    private List<ValoracionDTO> valoracionesRecibidas;
+    private List<ReservaDTO> reservas;
+}
+.
+// ===== UsuarioDTO.java ===== 
+package com.alquilatucoche.usuarios.aplicacion.respuesta;
+
+
+import java.util.List;
+
+import com.alquilatucoche.reserva.aplicacion.respuesta.ReservaDTO;
+import com.alquilatucoche.reserva.dominio.entidad.Reserva;
+import com.alquilatucoche.valoracion.aplicacion.respuesta.ValoracionDTO;
+import com.alquilatucoche.valoracion.dominio.entidad.Valoracion;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+import lombok.experimental.SuperBuilder;
+
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@SuperBuilder
+public class UsuarioDTO {
+	
+	private Long id;
+	
+	private String nombre;
+	
+	private String apellidos;
+	
+	private String genero;
+	
+	private String direccion;
+	
+	private String provincia;
+	
+	private String email;
+	
+	private String numeroTelefono;
+
+	private byte[] imagenPerfil;
+	
+	private List<ReservaDTO> reservas;
+	 
+	private List<ValoracionDTO> valoraciones;
+	
+
+}
+.
+// ===== UsuarioNoEncontradoExcepcion.java ===== 
+package com.alquilatucoche.usuarios.aplicacion.respuesta.excepciones;
+
+public class UsuarioNoEncontradoExcepcion extends RuntimeException{
+
+	/**
+	 * 
+	 */
+	private static final long serialVersionUID = 1L;
+
+	public UsuarioNoEncontradoExcepcion() {
+		super("Usuario no encontrado");
+	}
+	
+	
+
+}
+.
+// ===== ImplementacionServicioUsuario.java ===== 
+package com.alquilatucoche.usuarios.aplicacion.servicio;
+
+import java.util.List;
+
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+
+import com.alquilatucoche.email.servicio.ServicioEmail;
+import com.alquilatucoche.pagos.dominio.servicio.ServicioStripe;
+import com.alquilatucoche.reserva.dominio.servicio.ServicioReserva;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.DetallesUsuarioDTO;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.LoginDTO;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.PropietarioDTO;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.UsuarioDTO;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.excepciones.UsuarioNoEncontradoExcepcion;
+import com.alquilatucoche.usuarios.aplicacion.utiles.UsuarioMapper;
+import com.alquilatucoche.usuarios.dominio.entidad.Propietario;
+import com.alquilatucoche.usuarios.dominio.entidad.Role;
+import com.alquilatucoche.usuarios.dominio.entidad.Usuario;
+import com.alquilatucoche.usuarios.dominio.servicio.ServicioUsuario;
+import com.alquilatucoche.usuarios.infrastructura.peticiones.PeticionAltaUsuario;
+import com.alquilatucoche.usuarios.infrastructura.peticiones.PeticionLogin;
+import com.alquilatucoche.usuarios.infrastructura.peticiones.PeticionModificacionUsuario;
+import com.alquilatucoche.usuarios.infrastructura.peticiones.PeticionRegistroPropietario;
+import com.alquilatucoche.usuarios.infrastructura.repositorio.RepositorioPropietario;
+import com.alquilatucoche.usuarios.infrastructura.repositorio.RepositorioUsuario;
+import com.alquilatucoche.usuarios.infrastructura.seguridad.ProveedorJwtToken;
+import com.alquilatucoche.valoracion.dominio.servicio.ServicioValoracion;
+import com.alquilatucoche.vehiculos.dominio.servicio.ServicioVehiculo;
+import com.stripe.exception.StripeException;
+
+import lombok.RequiredArgsConstructor;
+
+@Service
+@RequiredArgsConstructor
+public class ImplementacionServicioUsuario implements ServicioUsuario{
+	
+	private final RepositorioUsuario repositorioUsuario;
+	
+	private final RepositorioPropietario repositorioPropietario;
+	
+	private final UsuarioMapper mapper;
+	
+	private final PasswordEncoder passwordEncoder;
+	
+	private final AuthenticationManager authenticationManager;
+	
+	private final ProveedorJwtToken proveedorToken;
+	
+	private final ServicioEmail servicioEmail;
+	
+	private final ServicioVehiculo servicioVehiculos;
+	
+	private final ServicioStripe servicioStripe;
+	
+	private final ServicioReserva servicioReserva;
+	
+	private final ServicioValoracion servicioValoracion;
+
+	@Override
+	public UsuarioDTO altaUsuario(PeticionAltaUsuario peticion) {
+		
+		peticion.setPassword(passwordEncoder.encode(peticion.getPassword()));
+		
+		Usuario usuario = mapper.crearUsuarioDesdePeticion(peticion);
+		
+		usuario.setRole(Role.ROLE_USER);
+		
+		repositorioUsuario.save(usuario);
+		
+		return mapper.toUsuarioDTO(usuario);
+	}
+
+	@Override
+	public String bajaUsuario(Long id) {
+		try {
+			repositorioUsuario.deleteById(id);
+			return "Usuario dado de baja con éxito";
+		}catch(Exception e) {
+			return e.getMessage();
+		}
+	}
+
+	@Override
+	public UsuarioDTO modificacionUsuario(PeticionModificacionUsuario peticion) {
+		
+	    Usuario usuario = repositorioUsuario.findById(peticion.getId())
+	            .orElseThrow(UsuarioNoEncontradoExcepcion::new);
+
+	    peticion.setId(null);
+
+	    mapper.actualizarUsuarioDesdePeticion(peticion, usuario);
+
+	    Usuario usuarioActualizado = repositorioUsuario.save(usuario);
+	    
+	    return comprobarSiPropietario(usuarioActualizado);
+	}
+
+	@Override
+	public UsuarioDTO busquedaUsuario(Long id) {
+		return repositorioUsuario.findById(id)
+				.map(usuario -> comprobarSiPropietario(usuario))
+				.orElseThrow(UsuarioNoEncontradoExcepcion::new);
+	}
+
+	@Override
+	public String cuentaStripePropietario(Long id) {
+		Propietario propietario = repositorioPropietario.findByUsuarioId(id)
+				.orElseThrow(UsuarioNoEncontradoExcepcion::new);
+		
+		return propietario.getNumeroDeCuenta();
+	}
+
+	@Override
+	public List<UsuarioDTO> recuperacionListaUsuarios() {
+		return repositorioUsuario.findAll().stream()
+				.map(usuario -> mapearUsuario(usuario))
+				.toList();
+	}
+
+	@Override
+	public LoginDTO login(PeticionLogin peticion) {
+		Authentication auth = authenticationManager.authenticate(
+				new UsernamePasswordAuthenticationToken(peticion.getEmail(), peticion.getPassword()));
+		
+		Usuario usuario = repositorioUsuario.findByEmail(peticion.getEmail())
+				.orElseThrow(UsuarioNoEncontradoExcepcion::new);
+		
+		return LoginDTO.builder()
+				.user(mapearUsuario(usuario))
+				.token(proveedorToken.generateToken(auth))
+				.build();
+	}
+
+	@Override
+	public UsuarioDTO miInformacion() {
+		Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+		
+		DetallesUsuarioDTO detallesUsuario = (DetallesUsuarioDTO) auth.getPrincipal();
+		
+		return repositorioUsuario.findById(detallesUsuario.getId())
+				.map(usuario -> comprobarSiPropietario(usuario))
+				.orElseThrow(UsuarioNoEncontradoExcepcion::new);
+	}
+	
+	@Override
+	public Usuario miInformacionUsuario() {
+		Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+		
+		DetallesUsuarioDTO detallesUsuario = (DetallesUsuarioDTO) auth.getPrincipal();
+		
+		return repositorioUsuario.findById(detallesUsuario.getId())
+				.orElseThrow(UsuarioNoEncontradoExcepcion::new);
+	}
+
+	@Override
+	public String registrarComoPropietario(PeticionRegistroPropietario peticion) throws StripeException {
+		
+		Usuario u = repositorioUsuario.findById(miInformacion().getId())
+				.orElseThrow(() -> new UsuarioNoEncontradoExcepcion());
+
+		Propietario p = Propietario.builder()
+		        .numeroDeCuenta(servicioStripe.crearCuentaConexion(miInformacion()))
+		        .imagenContrato(peticion.getImagenContrato())
+		        .build();
+
+		u.asignarPropietario(p);
+		u.setRole(Role.ROLE_PROPIETARIO);
+
+		repositorioUsuario.save(u);
+		repositorioPropietario.save(p);
+		
+		servicioEmail.enviarCorreo("manuemanue123456789@gmail.com", "Solicitud de propietario", peticion.toString());
+		return "Solicitud enviada con éxito";
+	}
+	
+	private UsuarioDTO comprobarSiPropietario(Usuario usuario) {
+		if (usuario.getRole().equals(Role.ROLE_PROPIETARIO)) {
+	    	
+	    	PropietarioDTO propietario = mapper.toPropietarioDTO(usuario);
+	    	
+	    	propietario.setValoracionesRecibidas(servicioValoracion.obtenerValoracionesRecibidas(propietario.getId()));
+	    	
+	    	propietario.setVehiculos(servicioVehiculos.obtenerVehiculosPropietario(propietario.getId()));
+	    	
+	    	propietario.setReservas(servicioReserva.obtenerReservas(usuario.getId()));
+	    	
+	    	return propietario;
+	    	
+	    }
+
+	    return mapearUsuario(usuario);
+	}
+	
+	private UsuarioDTO mapearUsuario(Usuario usuario) {
+		
+		UsuarioDTO dto = mapper.toUsuarioDTO(usuario);
+		
+		dto.setReservas(servicioReserva.obtenerReservas(usuario.getId()));
+		dto.setValoraciones(servicioValoracion.obtenerValoracionesEmitidas(dto.getId()));
+		
+		return dto;
+	}
+
+}
+.
+// ===== UsuarioMapper.java ===== 
+package com.alquilatucoche.usuarios.aplicacion.utiles;
+
+import org.mapstruct.BeanMapping;
+import org.mapstruct.Mapper;
+import org.mapstruct.MappingTarget;
+import org.mapstruct.NullValuePropertyMappingStrategy;
+
+import com.alquilatucoche.usuarios.aplicacion.respuesta.PropietarioDTO;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.UsuarioDTO;
+import com.alquilatucoche.usuarios.dominio.entidad.Usuario;
+import com.alquilatucoche.usuarios.infrastructura.peticiones.PeticionAltaUsuario;
+import com.alquilatucoche.usuarios.infrastructura.peticiones.PeticionModificacionUsuario;
+
+@Mapper(componentModel = "spring")
+public interface UsuarioMapper {
+	
+	UsuarioDTO toUsuarioDTO(Usuario usuario);
+	
+	PropietarioDTO toPropietarioDTO(Usuario usuario);
+	
+	@BeanMapping(nullValuePropertyMappingStrategy = NullValuePropertyMappingStrategy.IGNORE)
+	void actualizarUsuarioDesdePeticion(PeticionModificacionUsuario peticion, @MappingTarget Usuario usuario);
+	
+	Usuario crearUsuarioDesdePeticion(PeticionAltaUsuario peticion);
+
+}
+.
+// ===== Propietario.java ===== 
+package com.alquilatucoche.usuarios.dominio.entidad;
+
+import jakarta.persistence.*;
+import lombok.*;
+import org.hibernate.annotations.CreationTimestamp;
+
+import com.alquilatucoche.valoracion.dominio.entidad.Valoracion;
+import com.alquilatucoche.vehiculos.dominio.entidad.Vehiculo;
+import com.fasterxml.jackson.annotation.JsonManagedReference;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+
+@AllArgsConstructor
+@NoArgsConstructor
+@Builder
+@Getter
+@Setter
+@Entity
+@Table(name = "propietarios")
+public class Propietario {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @OneToOne(optional = false)
+    @JoinColumn(name = "usuario_id", nullable = false, unique = true)
+    private Usuario usuario;
+
+    @Column(nullable = false)
+    private String numeroDeCuenta;
+    
+    @OneToMany(mappedBy = "propietario") 
+    @JsonManagedReference
+    private List<Valoracion> valoracionesRecibidas = new ArrayList<>();
+    
+    @OneToMany(mappedBy = "propietario") 
+    @JsonManagedReference
+    private List<Vehiculo> vehiculos = new ArrayList<>();
+
+    @Column(nullable = false)
+    private byte[] imagenContrato;
+
+    @CreationTimestamp
+    private LocalDateTime fechaRegistro;
+}.
+// ===== Role.java ===== 
+package com.alquilatucoche.usuarios.dominio.entidad;
+
+public enum Role {
+	
+	ROLE_USER,
+	ROLE_PROPIETARIO,
+	ROLE_ADMIN
+
+}
+.
+// ===== Usuario.java ===== 
+package com.alquilatucoche.usuarios.dominio.entidad;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.UpdateTimestamp;
+
+import com.alquilatucoche.reserva.dominio.entidad.Reserva;
+import com.alquilatucoche.valoracion.dominio.entidad.Valoracion;
+import com.fasterxml.jackson.annotation.JsonManagedReference;
+
+import jakarta.persistence.CascadeType;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Lob;
+import jakarta.persistence.OneToMany;
+import jakarta.persistence.OneToOne;
+import jakarta.persistence.Table;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+@AllArgsConstructor
+@NoArgsConstructor
+@Getter
+@Setter
+@Entity
+@Table(name = "usuarios")
+public class Usuario {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+	@Column(nullable = false)
+    private String nombre;
+	@Column(nullable = false)
+    private String apellidos;
+    private String genero;
+	@Column(nullable = false)
+    private String direccion;
+	@Column(nullable = false)
+    private String provincia;
+
+    @Column(nullable = false, unique = true)
+    private String email;
+
+    @Column(nullable = false)
+    private String password;
+
+    private String numeroTelefono;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private Role role;   
+
+    @Lob
+    private byte[] imagenPerfil;
+    
+    @OneToMany(mappedBy = "usuario") 
+    @JsonManagedReference
+    private List<Valoracion> valoracionesEmitidas = new ArrayList<>();
+    
+    @OneToMany(mappedBy = "usuario") 
+    @JsonManagedReference
+    private List<Reserva> reservas = new ArrayList<>();
+
+    @CreationTimestamp
+    private LocalDateTime fechaCreacion;
+
+    @UpdateTimestamp
+    private LocalDateTime fechaModificacion;
+
+    @OneToOne(mappedBy = "usuario",
+            cascade = CascadeType.ALL,
+            orphanRemoval = true,
+            fetch = FetchType.LAZY)
+    private Propietario propietario;
+
+    // Método para mantener consistencia bidireccional
+    public void asignarPropietario(Propietario p) {
+        this.propietario = p;
+        p.setUsuario(this);
+    }
+}
+.
+// ===== ServicioUsuario.java ===== 
+package com.alquilatucoche.usuarios.dominio.servicio;
+
+import java.util.List;
+
+import com.alquilatucoche.usuarios.aplicacion.respuesta.LoginDTO;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.UsuarioDTO;
+import com.alquilatucoche.usuarios.dominio.entidad.Usuario;
+import com.alquilatucoche.usuarios.infrastructura.peticiones.PeticionAltaUsuario;
+import com.alquilatucoche.usuarios.infrastructura.peticiones.PeticionLogin;
+import com.alquilatucoche.usuarios.infrastructura.peticiones.PeticionModificacionUsuario;
+import com.alquilatucoche.usuarios.infrastructura.peticiones.PeticionRegistroPropietario;
+import com.stripe.exception.StripeException;
+
+public interface ServicioUsuario {
+	
+	UsuarioDTO altaUsuario(PeticionAltaUsuario peticion);
+	
+	String bajaUsuario(Long id);
+	
+	UsuarioDTO modificacionUsuario(PeticionModificacionUsuario peticion);
+	
+	UsuarioDTO busquedaUsuario(Long id);
+	
+	public String cuentaStripePropietario(Long id);
+	
+	List<UsuarioDTO> recuperacionListaUsuarios();
+	
+	LoginDTO login(PeticionLogin peticion);
+	
+	UsuarioDTO miInformacion();
+	
+	String registrarComoPropietario(PeticionRegistroPropietario peticion) throws StripeException;
+
+	Usuario miInformacionUsuario();
+
+}
+.
+// ===== ConfiguracionUsuario.java ===== 
+package com.alquilatucoche.usuarios.infrastructura.configuracion;
+
+public class ConfiguracionUsuario {
+
+}
+.
+// ===== ControladorUsuarios.java ===== 
+package com.alquilatucoche.usuarios.infrastructura.controlador;
+
+import java.util.List;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.alquilatucoche.usuarios.aplicacion.respuesta.LoginDTO;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.UsuarioDTO;
+import com.alquilatucoche.usuarios.aplicacion.servicio.ImplementacionServicioUsuario;
+import com.alquilatucoche.usuarios.infrastructura.peticiones.PeticionAltaUsuario;
+import com.alquilatucoche.usuarios.infrastructura.peticiones.PeticionLogin;
+import com.alquilatucoche.usuarios.infrastructura.peticiones.PeticionModificacionUsuario;
+import com.alquilatucoche.usuarios.infrastructura.peticiones.PeticionRegistroPropietario;
+import com.stripe.exception.StripeException;
+
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+
+@RestController
+@RequiredArgsConstructor
+@RequestMapping("/api")
+public class ControladorUsuarios {
+	
+	private final ImplementacionServicioUsuario servicio;
+	
+	
+	@PostMapping("/public/alta")
+	public ResponseEntity<UsuarioDTO> alta(@Valid @RequestBody PeticionAltaUsuario peticion){
+		return ResponseEntity.status(HttpStatus.CREATED).body(servicio.altaUsuario(peticion));
+		
+	}
+	
+	@PostMapping("/public/login")
+	public ResponseEntity<LoginDTO> login(@RequestBody PeticionLogin peticion){
+		return ResponseEntity.status(HttpStatus.OK).body(servicio.login(peticion));
+	}
+
+	@PreAuthorize("hasRole('ADMIN') or #id == principal.id")
+	@PutMapping("/actualizarUsuario")
+	public ResponseEntity<UsuarioDTO> modificacion(@RequestBody PeticionModificacionUsuario peticion){
+		return ResponseEntity.status(HttpStatus.ACCEPTED).body(servicio.modificacionUsuario(peticion));
+		
+	}
+	
+
+    @PreAuthorize("hasRole('ADMIN') or #id == principal.id")
+	@DeleteMapping("/baja/{id}")
+	public ResponseEntity<String> baja(@PathVariable Long id){
+		return ResponseEntity.status(HttpStatus.ACCEPTED).body(servicio.bajaUsuario(id));
+		
+	}
+	
+
+    @PreAuthorize("hasRole('ADMIN') or #id == principal.id")
+	@GetMapping("/encontrarUsuario/{id}")
+	public ResponseEntity<UsuarioDTO> encontrarUsuario(@PathVariable Long id){
+		return ResponseEntity.status(HttpStatus.OK).body(servicio.busquedaUsuario(id));
+		
+	}
+	
+
+	@GetMapping("/usuarios")
+	public ResponseEntity<List<UsuarioDTO>> usuarios(){
+		return ResponseEntity.status(HttpStatus.OK).body(servicio.recuperacionListaUsuarios());
+		
+	}
+	
+
+	@GetMapping("/usuarios/{id}")
+	public ResponseEntity<UsuarioDTO> findUsuario(@PathVariable Long id){
+		return ResponseEntity.status(HttpStatus.OK).body(servicio.busquedaUsuario(id));
+		
+	}
+	
+    @GetMapping("/usuarios/me")
+    public ResponseEntity<UsuarioDTO> myInformation(){
+    	return ResponseEntity.status(HttpStatus.OK).body(servicio.miInformacion());
+    }
+    
+    @PostMapping("/usuarios/registrar-propietario")
+    public ResponseEntity<String> registrarPropietario(@RequestBody PeticionRegistroPropietario peticion) throws StripeException{
+    	return ResponseEntity.status(HttpStatus.OK).body(servicio.registrarComoPropietario(peticion));
+    }
+
+}
+.
+// ===== ManejadorGlobalDeExcepciones.java ===== 
+package com.alquilatucoche.usuarios.infrastructura.controlador;
+
+import java.util.HashMap;
+import java.util.Map;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ControllerAdvice;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+
+import com.alquilatucoche.oferta.aplicacion.respuesta.excepcion.OfertaNoEncontradaExcepcion;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.excepciones.UsuarioNoEncontradoExcepcion;
+import com.alquilatucoche.vehiculos.aplicacion.respuesta.excepciones.VehiculoNoEncontradoExcepcion;
+import com.stripe.exception.StripeException;
+
+@ControllerAdvice
+public class ManejadorGlobalDeExcepciones {
+	
+	@ExceptionHandler(Exception.class)
+	public ResponseEntity<String> genericException(Exception ex){
+		return ResponseEntity.status(HttpStatus.CONFLICT).body(ex.getMessage());
+	}
+	
+	@ExceptionHandler(UsuarioNoEncontradoExcepcion.class)
+	public ResponseEntity<String> usuarioNotFound(UsuarioNoEncontradoExcepcion ex){
+		return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ex.getMessage());
+	}
+	
+	@ExceptionHandler(VehiculoNoEncontradoExcepcion.class)
+	public ResponseEntity<String> vehiculoNotFound(VehiculoNoEncontradoExcepcion ex){
+		return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ex.getMessage());
+	}
+	
+	@ExceptionHandler(OfertaNoEncontradaExcepcion.class)
+	public ResponseEntity<String> ofertaNotFound(OfertaNoEncontradaExcepcion ex){
+		return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ex.getMessage());
+	}
+	
+	@ExceptionHandler(StripeException.class)
+	public ResponseEntity<String> falloStripe(StripeException ex){
+		return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(ex.getMessage());
+	}
+	
+	@ExceptionHandler(MethodArgumentNotValidException.class)
+	public ResponseEntity<Map<String, String>> argumentNotValid(MethodArgumentNotValidException ex){
+		Map<String,String> errors = new HashMap<String, String>();
+		
+		ex.getBindingResult().getFieldErrors().forEach(error -> errors.put(error.getField(), error.getDefaultMessage()));
+		
+		return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errors);
+	}
+
+}
+.
+// ===== PeticionAltaUsuario.java ===== 
+package com.alquilatucoche.usuarios.infrastructura.peticiones;
+
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import lombok.Getter;
+import lombok.Setter;
+
+@Getter
+@Setter
+public class PeticionAltaUsuario {
+	
+	@NotBlank(message = "El nombre es obligatorio")
+	private String nombre;
+
+	@NotBlank(message = "Los apellidos son obligatorios")
+	private String apellidos;
+
+	@NotBlank(message = "El género es obligatorio")
+	private String genero;
+
+	@NotBlank(message = "La dirección es obligatoria")
+	private String direccion;
+
+	@NotBlank(message = "La provincia es obligatoria")
+	private String provincia;
+
+	@NotBlank(message = "La dirección de email es obligatoria")
+	@Email(message = "El email no es válido")
+	private String email;
+
+	@NotBlank(message = "La contraseña es obligatoria")
+	private String password;
+
+	@NotBlank(message = "El teléfono es obligatorio")
+	private String numeroTelefono;
+	
+	private byte[] imagenPerfil;
+
+}
+.
+// ===== PeticionLogin.java ===== 
+package com.alquilatucoche.usuarios.infrastructura.peticiones;
+
+import lombok.Getter;
+
+@Getter
+public class PeticionLogin {
+	
+	private String email;
+	
+	private String password;
+
+}
+.
+// ===== PeticionModificacionUsuario.java ===== 
+package com.alquilatucoche.usuarios.infrastructura.peticiones;
+
+import lombok.Getter;
+import lombok.Setter;
+
+@Getter
+@Setter
+public class PeticionModificacionUsuario {
+	
+	private Long id;
+	
+	private String nombre;
+	
+	private String apellidos;
+	
+	private String genero;
+	
+	private String direccion;
+	
+	private String provincia;
+	
+	private String email;
+	
+	private String password;
+	
+	private String numeroTelefono;
+	
+	private byte[] imagenPerfil;
+
+}
+.
+// ===== PeticionRegistroPropietario.java ===== 
+package com.alquilatucoche.usuarios.infrastructura.peticiones;
+
+import jakarta.validation.constraints.NotBlank;
+import lombok.Data;
+import lombok.Getter;
+
+@Getter
+@Data
+public class PeticionRegistroPropietario {
+	
+	@NotBlank(message = "El contrato es obligatorio")
+	private byte[] imagenContrato;
+	
+
+}
+.
+// ===== RepositorioPropietario.java ===== 
+package com.alquilatucoche.usuarios.infrastructura.repositorio;
+
+import java.util.Optional;
+
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import com.alquilatucoche.usuarios.dominio.entidad.Propietario;
+
+public interface RepositorioPropietario extends JpaRepository<Propietario, Long> {
+	
+    Optional<Propietario> findByUsuarioId(Long usuarioId);
+}
+.
+// ===== RepositorioUsuario.java ===== 
+package com.alquilatucoche.usuarios.infrastructura.repositorio;
+
+import java.util.Optional;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.stereotype.Repository;
+
+import com.alquilatucoche.usuarios.dominio.entidad.Usuario;
+
+@Repository
+public interface RepositorioUsuario extends JpaRepository<Usuario, Long>{
+	
+	Optional<Usuario> findByEmail(String email);
+
+}
+.
+// ===== ConfiguracionSeguridad.java ===== 
+package com.alquilatucoche.usuarios.infrastructura.seguridad;
+
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+
+import lombok.RequiredArgsConstructor;
+
+@Configuration
+@RequiredArgsConstructor
+@EnableWebSecurity
+@EnableMethodSecurity
+public class ConfiguracionSeguridad {
+
+	private final CustomUserDetailsService servicioDetallesUsuario;
+	
+	private final FiltroAutenticacionJwt filtroAutenticacion;
+	
+	@Bean
+	PasswordEncoder passwordEncoder() {
+		return new BCryptPasswordEncoder();
+	}
+	
+	@Bean
+	AuthenticationManager authenticationManager(AuthenticationConfiguration configuration) throws Exception{
+		return configuration.getAuthenticationManager();
+	}
+	
+	@Bean
+	SecurityFilterChain filterChain (HttpSecurity http) throws Exception{
+		
+		http
+		.csrf(csrf -> csrf.disable())
+		.authorizeHttpRequests(auth -> auth
+				.requestMatchers("/api/public/**").permitAll()
+				.anyRequest().authenticated()
+				)
+				.userDetailsService(servicioDetallesUsuario)
+				.sessionManagement(sesion -> sesion.sessionCreationPolicy(SessionCreationPolicy.STATELESS));
+		
+		http.addFilterBefore(filtroAutenticacion, UsernamePasswordAuthenticationFilter.class);
+		
+		return http.build();
+	}
+
+}
+.
+// ===== CustomUserDetailsService.java ===== 
+package com.alquilatucoche.usuarios.infrastructura.seguridad;
+
+import java.util.List;
+
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
+import org.springframework.stereotype.Service;
+
+import com.alquilatucoche.usuarios.aplicacion.respuesta.DetallesUsuarioDTO;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.excepciones.UsuarioNoEncontradoExcepcion;
+import com.alquilatucoche.usuarios.dominio.entidad.Usuario;
+import com.alquilatucoche.usuarios.infrastructura.repositorio.RepositorioUsuario;
+
+import lombok.RequiredArgsConstructor;
+
+@Service
+@RequiredArgsConstructor
+public class CustomUserDetailsService implements UserDetailsService{
+	
+	private final RepositorioUsuario repositorio;
+
+	@Override
+	public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
+		Usuario usuario = repositorio.findByEmail(username)
+				.orElseThrow(() -> new UsuarioNoEncontradoExcepcion());
+		
+		return DetallesUsuarioDTO.builder()
+				.id(usuario.getId())
+				.email(username)
+				.password(usuario.getPassword())
+				.roles(List.of(new SimpleGrantedAuthority(usuario.getRole().toString())))
+				.build();
+	}
+
+}
+.
+// ===== FiltroAutenticacionJwt.java ===== 
+package com.alquilatucoche.usuarios.infrastructura.seguridad;
+
+import java.io.IOException;
+
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+import org.springframework.web.filter.OncePerRequestFilter;
+
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import lombok.RequiredArgsConstructor;
+
+@Component
+@RequiredArgsConstructor
+public class FiltroAutenticacionJwt extends OncePerRequestFilter {
+	
+	private final ProveedorJwtToken proveedorToken;
+	
+	private final CustomUserDetailsService servicioDetallesUsuario;
+
+	@Override
+	protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
+			throws ServletException, IOException {
+		
+		String token = extraerToken(request);
+		
+		if (StringUtils.hasText(token) && proveedorToken.validarToken(token)) {
+			
+			String username = proveedorToken.getUsername(token);
+			
+			UserDetails userDetails = servicioDetallesUsuario.loadUserByUsername(username);
+			
+			UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(userDetails, null, userDetails.getAuthorities());
+			
+			auth.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
+			
+			SecurityContextHolder.getContext().setAuthentication(auth);
+			
+		}
+		
+		filterChain.doFilter(request, response);
+	}
+
+	private String extraerToken(HttpServletRequest request) {
+
+		String bearer = request.getHeader("Authorization");
+		
+		if (StringUtils.hasText(bearer) && bearer.startsWith("Bearer "))
+			return bearer.substring(7);
+		
+		return null;
+	}
+	
+	
+
+}
+.
+// ===== ProveedorJwtToken.java ===== 
+package com.alquilatucoche.usuarios.infrastructura.seguridad;
+
+import java.security.Key;
+import java.sql.Date;
+import java.time.LocalDate;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.core.Authentication;
+import org.springframework.stereotype.Component;
+
+import com.alquilatucoche.usuarios.aplicacion.respuesta.excepciones.UsuarioNoEncontradoExcepcion;
+import com.alquilatucoche.usuarios.dominio.entidad.Usuario;
+import com.alquilatucoche.usuarios.infrastructura.repositorio.RepositorioUsuario;
+
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.io.Decoders;
+import io.jsonwebtoken.security.Keys;
+import lombok.RequiredArgsConstructor;
+
+@Component
+@RequiredArgsConstructor
+public class ProveedorJwtToken {
+	
+    @Value("${app.jwt-secret}")
+    private String jwtSecret;
+    
+    @Value("${app.jwt-expiration}")
+    private long jwtExpirationDate;
+    
+    private final RepositorioUsuario repositorio;
+    
+    public String generateToken (Authentication authentication) {
+    	
+    	String emailUsuario = authentication.getName();
+    	
+    	Date fechaActual = Date.valueOf(LocalDate.now());
+    	
+    	Date fechaExpiracion = new Date(fechaActual.getTime() + jwtExpirationDate);
+    	
+    	Usuario usuarioEncontrado = repositorio.findByEmail(emailUsuario)
+    			.orElseThrow(() -> new UsuarioNoEncontradoExcepcion());
+    	
+    	return Jwts.builder()
+    			.setSubject(emailUsuario)
+    			.claim("id", usuarioEncontrado.getId())
+    			.setIssuedAt(fechaActual)
+    			.setExpiration(fechaExpiracion)
+    			.signWith(key())
+    			.compact();
+    	
+    }
+
+	private Key key() {
+    	byte[] bytes = Decoders.BASE64.decode(jwtSecret);
+    	return Keys.hmacShaKeyFor(bytes);
+	}
+
+	public boolean validarToken(String token) {
+		Jwts.parserBuilder()
+		.setSigningKey(key())
+		.build()
+		.parseClaimsJws(token);
+		return true;
+	}
+
+	public String getUsername(String token) {
+		Claims claims = Jwts.parserBuilder()
+				.setSigningKey(key())
+				.build()
+				.parseClaimsJws(token)
+				.getBody();
+		return claims.getSubject();
+	}
+	
+	
+
+}
+.
+// ===== ValoracionDTO.java ===== 
+package com.alquilatucoche.valoracion.aplicacion.respuesta;
+
+import java.time.LocalDateTime;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+@AllArgsConstructor
+@NoArgsConstructor
+@Getter
+@Setter
+public class ValoracionDTO {
+	
+	private Long id;
+	
+	private Long usuarioId;
+	
+	private Long ofertaId;
+	
+	private String mensaje;
+	
+	private Integer valoracion;
+	
+	private LocalDateTime createdAt;
+	
+	private LocalDateTime modifiedAt;
+
+}
+.
+// ===== ValoracionNoEncontradaExcepcion.java ===== 
+package com.alquilatucoche.valoracion.aplicacion.respuesta;
+
+public class ValoracionNoEncontradaExcepcion extends RuntimeException{
+
+	/**
+	 * 
+	 */
+	private static final long serialVersionUID = 888254738000309916L;
+
+	public ValoracionNoEncontradaExcepcion() {
+		super("Valoración no encontrada");
+	}
+	
+	
+
+}
+.
+// ===== ImplementacionServicioValoracion.java ===== 
+package com.alquilatucoche.valoracion.aplicacion.servicio;
+
+import java.util.List;
+import java.util.stream.Collectors;
+import org.springframework.stereotype.Service;
+
+import com.alquilatucoche.oferta.dominio.servicio.ServicioOferta;
+import com.alquilatucoche.oferta.infraestructura.repositorio.RepositorioOfertas;
+import com.alquilatucoche.valoracion.aplicacion.respuesta.ValoracionDTO;
+import com.alquilatucoche.valoracion.aplicacion.respuesta.ValoracionNoEncontradaExcepcion;
+import com.alquilatucoche.valoracion.aplicacion.utiles.ValoracionMapper;
+import com.alquilatucoche.valoracion.dominio.servicio.ServicioValoracion;
+import com.alquilatucoche.valoracion.dominio.entidad.Valoracion;
+import com.alquilatucoche.valoracion.infraestructura.peticiones.PeticionCrearValoracion;
+import com.alquilatucoche.valoracion.infraestructura.peticiones.PeticionModificarValoracion;
+import com.alquilatucoche.valoracion.infraestructura.repositorio.RepositorioValoracion;
+
+import lombok.RequiredArgsConstructor;
+
+@Service
+@RequiredArgsConstructor
+public class ImplementacionServicioValoracion implements ServicioValoracion{
+	
+	private final RepositorioValoracion repositorio;
+	
+	private final ValoracionMapper mapper;
+	
+	private final ServicioOferta servicioOferta;
+	@Override
+	public ValoracionDTO crearValoracion(PeticionCrearValoracion peticion) {
+		
+		Valoracion valoracion = mapper.crearValoracionDesdePeticion(peticion);
+		
+		repositorio.save(valoracion);
+		
+		return mapearValoracion(valoracion);
+	}
+
+	@Override
+	public ValoracionDTO modificarValoracion(PeticionModificarValoracion peticion) {
+		
+		Valoracion valoracion = encontrarValoracion(peticion.getId());
+		
+		mapper.actualizarValoracionDesdePeticion(peticion, valoracion);
+		
+		repositorio.save(valoracion);
+		
+		return mapearValoracion(valoracion);
+	}
+
+	private Valoracion encontrarValoracion(Long id) {
+		
+		return repositorio.findById(id)
+				.orElseThrow(() -> new ValoracionNoEncontradaExcepcion());
+	}
+
+	@Override
+	public String eliminarValoracion(Long id) {
+		
+		encontrarValoracion(id);
+		
+		repositorio.deleteById(id);
+		
+		return "Valoración eliminada con éxito";
+	}
+
+	@Override
+	public List<ValoracionDTO> obtenerValoracionesRecibidas(Long propietarioId) {
+		
+		List<Long> ofertasDelPropietario = servicioOferta.obtenerIdOfertas(propietarioId);
+		
+		return ofertasDelPropietario.stream()
+		        .map(idOferta -> repositorio.findAllByOferta_Id(idOferta)) 
+		        .flatMap(List::stream) 
+		        .map(val -> mapearValoracion(val)) 
+		        .toList();
+	}
+
+	@Override
+	public List<ValoracionDTO> obtenerValoracionesEmitidas(Long usuarioId) {
+		
+		return repositorio.findAllByUsuario_Id(usuarioId).stream()
+				.map(val -> mapearValoracion(val))
+				.collect(Collectors.toList());
+	}
+
+	@Override
+	public ValoracionDTO obtenerValoracion(Long id) {
+		Valoracion valoracion = encontrarValoracion(id);
+		return mapper.toDto(valoracion);
+	}
+	
+	private ValoracionDTO mapearValoracion(Valoracion valoracion) {
+		ValoracionDTO dto = mapper.toDto(valoracion);
+		dto.setOfertaId(valoracion.getOferta().getId());
+		dto.setUsuarioId(valoracion.getUsuario().getId());
+		
+		return dto;
+	}
+}
+.
+// ===== ValoracionMapper.java ===== 
+package com.alquilatucoche.valoracion.aplicacion.utiles;
+
+import org.mapstruct.BeanMapping;
+import org.mapstruct.Mapper;
+import org.mapstruct.MappingTarget;
+import org.mapstruct.NullValuePropertyMappingStrategy;
+
+import com.alquilatucoche.valoracion.aplicacion.respuesta.ValoracionDTO;
+import com.alquilatucoche.valoracion.dominio.entidad.Valoracion;
+import com.alquilatucoche.valoracion.infraestructura.peticiones.PeticionCrearValoracion;
+import com.alquilatucoche.valoracion.infraestructura.peticiones.PeticionModificarValoracion;
+
+@Mapper(componentModel = "spring")
+public interface ValoracionMapper {
+	
+	ValoracionDTO toDto(Valoracion reserva);
+	
+	@BeanMapping(nullValuePropertyMappingStrategy = NullValuePropertyMappingStrategy.IGNORE)
+	void actualizarValoracionDesdePeticion(PeticionModificarValoracion peticion, @MappingTarget Valoracion reserva);
+	
+	Valoracion crearValoracionDesdePeticion(PeticionCrearValoracion peticion);
+
+}
+.
+// ===== Valoracion.java ===== 
+package com.alquilatucoche.valoracion.dominio.entidad;
+
+import java.time.LocalDateTime;
+
+import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.UpdateTimestamp;
+
+import com.alquilatucoche.oferta.dominio.entidad.Oferta;
+import com.alquilatucoche.usuarios.dominio.entidad.Propietario;
+import com.alquilatucoche.usuarios.dominio.entidad.Usuario;
+import com.fasterxml.jackson.annotation.JsonBackReference;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.Table;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+@Setter
+@Getter
+@AllArgsConstructor
+@NoArgsConstructor
+@Entity
+@Table(name = "valoraciones")
+public class Valoracion {
+	
+	@Id
+	@GeneratedValue(strategy = GenerationType.IDENTITY)
+	private Long id;
+	
+	@ManyToOne(fetch = FetchType.LAZY)
+	@JoinColumn(name = "usuario_id", nullable = false)
+	@JsonBackReference
+	private Usuario usuario;
+	
+	@ManyToOne(fetch = FetchType.LAZY)
+	@JoinColumn(name = "oferta_id", nullable = false)
+	@JsonBackReference
+	private Oferta oferta;
+	
+	@ManyToOne(fetch = FetchType.LAZY)
+	@JoinColumn(name = "propietario_id", nullable = false)
+	@JsonBackReference
+	private Propietario propietario;
+	
+	private String mensaje;
+	
+	@Column(nullable = false)
+	@Min(1)
+	@Max(5)
+	private Integer valoracion;
+	
+	@CreationTimestamp
+	private LocalDateTime createdAt;
+	
+	@UpdateTimestamp
+	private LocalDateTime modifiedAt;
+
+}
+.
+// ===== ServicioValoracion.java ===== 
+package com.alquilatucoche.valoracion.dominio.servicio;
+
+import java.util.List;
+
+import com.alquilatucoche.valoracion.aplicacion.respuesta.ValoracionDTO;
+import com.alquilatucoche.valoracion.infraestructura.peticiones.PeticionCrearValoracion;
+import com.alquilatucoche.valoracion.infraestructura.peticiones.PeticionModificarValoracion;
+
+public interface ServicioValoracion {
+	
+	ValoracionDTO crearValoracion(PeticionCrearValoracion peticion);
+	
+	ValoracionDTO modificarValoracion(PeticionModificarValoracion peticion);
+	
+	String eliminarValoracion(Long id);
+	
+	List<ValoracionDTO> obtenerValoracionesRecibidas(Long propietarioId);
+	
+	List<ValoracionDTO> obtenerValoracionesEmitidas(Long usuarioId);
+	
+	ValoracionDTO obtenerValoracion(Long id);
+
+}
+.
+// ===== ControladorValoracion.java ===== 
+package com.alquilatucoche.valoracion.infraestructura.controlador;
+
+import java.util.List;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.alquilatucoche.valoracion.aplicacion.respuesta.ValoracionDTO;
+import com.alquilatucoche.valoracion.dominio.servicio.ServicioValoracion;
+import com.alquilatucoche.valoracion.infraestructura.peticiones.PeticionCrearValoracion;
+import com.alquilatucoche.valoracion.infraestructura.peticiones.PeticionModificarValoracion;
+
+import lombok.RequiredArgsConstructor;
+
+@RestController
+@RequestMapping("api/valoraciones")
+@RequiredArgsConstructor
+public class ControladorValoracion {
+	
+	private final ServicioValoracion servicio;
+	
+	@PostMapping("/crearValoracion")
+	public ResponseEntity<ValoracionDTO> crearReserva(@RequestBody PeticionCrearValoracion peticion){
+		return ResponseEntity.status(HttpStatus.CREATED).body(servicio.crearValoracion(peticion));
+	}
+	
+	@PutMapping("/modificarValoracion")
+	public ResponseEntity<ValoracionDTO> modificarReserva(@RequestBody PeticionModificarValoracion peticion){
+		return ResponseEntity.status(HttpStatus.OK).body(servicio.modificarValoracion(peticion));
+	}
+
+	@DeleteMapping("/eliminarValoracion")
+	public ResponseEntity<String> eliminarReserva(@RequestBody Long id){
+		return ResponseEntity.status(HttpStatus.ACCEPTED).body(servicio.eliminarValoracion(id));
+	}
+	
+	@GetMapping("/obtenerValoracion/{id}")
+	public ResponseEntity<ValoracionDTO> obtenerValoracion(@PathVariable Long id){
+		return ResponseEntity.status(HttpStatus.ACCEPTED).body(servicio.obtenerValoracion(id));
+	}
+	
+	@GetMapping("/obtenerValoracionesEmitidas/{id}")
+	public ResponseEntity<List<ValoracionDTO>> obtenerValoracionesEmitidas(@PathVariable Long id){
+		return ResponseEntity.status(HttpStatus.ACCEPTED).body(servicio.obtenerValoracionesEmitidas(id));
+	}
+	
+	@GetMapping("/obtenerValoracionesRecibidas/{id}")
+	public ResponseEntity<List<ValoracionDTO>> obtenerValoracionesRecibidas(@PathVariable Long id){
+		return ResponseEntity.status(HttpStatus.ACCEPTED).body(servicio.obtenerValoracionesRecibidas(id));
+	}
+
+}.
+// ===== PeticionCrearValoracion.java ===== 
+package com.alquilatucoche.valoracion.infraestructura.peticiones;
+
+import lombok.Getter;
+
+@Getter
+public class PeticionCrearValoracion {
+	
+	private Long idOferta;
+	
+	private String mensaje;
+	
+	private Integer valoracion;
+
+}
+.
+// ===== PeticionModificarValoracion.java ===== 
+package com.alquilatucoche.valoracion.infraestructura.peticiones;
+
+import lombok.Getter;
+
+@Getter
+public class PeticionModificarValoracion {
+	
+	private Long id;
+	
+	private String mensaje;
+	
+	private Integer valoracion;
+
+}
+.
+// ===== RepositorioValoracion.java ===== 
+package com.alquilatucoche.valoracion.infraestructura.repositorio;
+
+import java.util.List;
+
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.stereotype.Repository;
+import com.alquilatucoche.valoracion.dominio.entidad.Valoracion;
+
+@Repository
+public interface RepositorioValoracion extends JpaRepository<Valoracion, Long>{
+	
+	List<Valoracion> findAllByUsuario_Id(Long id);
+
+	List<Valoracion> findAllByOferta_Id(Long id);
+}
+.
+// ===== VehiculoDTO.java ===== 
+package com.alquilatucoche.vehiculos.aplicacion.respuesta;
+
+import java.util.List;
+
+import com.alquilatucoche.oferta.aplicacion.respuesta.OfertaDTO;
+import com.alquilatucoche.vehiculos.dominio.entidad.TipoVehiculo;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+public class VehiculoDTO {
+	
+	private Long id;
+	
+	private TipoVehiculo tipo;
+	
+	private Long propietarioId;
+	
+	private String provincia;
+	
+//	private List<OfertaDTO> ofertas;
+	
+	private List<String> imagenes;
+	
+	private String marca;
+	
+	private String modelo;
+	
+	private Integer anio;
+
+}
+.
+// ===== VehiculoNoEncontradoExcepcion.java ===== 
+package com.alquilatucoche.vehiculos.aplicacion.respuesta.excepciones;
+
+public class VehiculoNoEncontradoExcepcion extends RuntimeException{
+
+	/**
+	 * 
+	 */
+	private static final long serialVersionUID = 1L;
+
+	public VehiculoNoEncontradoExcepcion() {
+		super("Vehiculo no encontrado");
+	}
+	
+	
+
+}
+.
+// ===== ImplementacionServicioVehiculo.java ===== 
+package com.alquilatucoche.vehiculos.aplicacion.servicio;
+
+import java.util.List;
+import java.util.stream.Collectors;
+
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.stereotype.Service;
+
+import com.alquilatucoche.usuarios.aplicacion.respuesta.DetallesUsuarioDTO;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.excepciones.UsuarioNoEncontradoExcepcion;
+import com.alquilatucoche.usuarios.dominio.entidad.Propietario;
+import com.alquilatucoche.usuarios.infrastructura.repositorio.RepositorioPropietario;
+import com.alquilatucoche.usuarios.infrastructura.repositorio.RepositorioUsuario;
+import com.alquilatucoche.vehiculos.aplicacion.respuesta.VehiculoDTO;
+import com.alquilatucoche.vehiculos.aplicacion.respuesta.excepciones.VehiculoNoEncontradoExcepcion;
+import com.alquilatucoche.vehiculos.aplicacion.utiles.VehiculoMapper;
+import com.alquilatucoche.vehiculos.dominio.entidad.ImagenVehiculo;
+import com.alquilatucoche.vehiculos.dominio.entidad.Vehiculo;
+import com.alquilatucoche.vehiculos.dominio.servicio.ServicioVehiculo;
+import com.alquilatucoche.vehiculos.infraestructura.peticiones.PeticionAltaVehiculo;
+import com.alquilatucoche.vehiculos.infraestructura.peticiones.PeticionModificacionVehiculo;
+import com.alquilatucoche.vehiculos.infraestructura.repositorio.RepositorioVehiculos;
+
+import lombok.RequiredArgsConstructor;
+
+@Service
+@RequiredArgsConstructor
+public class ImplementacionServicioVehiculo implements ServicioVehiculo{
+	
+	private final RepositorioVehiculos repositorio;
+	
+	private final VehiculoMapper mapper;
+	
+	private final RepositorioPropietario repoPropietario;
+
+	@Override
+	public VehiculoDTO alta(PeticionAltaVehiculo peticion) {
+		
+		Vehiculo vehiculo = mapper.crearVehiculoDesdePeticion(peticion);
+		
+		Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+		
+		DetallesUsuarioDTO detallesUsuario = (DetallesUsuarioDTO) auth.getPrincipal();
+		
+		Propietario prop = repoPropietario.findById(detallesUsuario.getId()).orElseThrow(() -> new UsuarioNoEncontradoExcepcion());
+		
+		vehiculo.setPropietario(prop);
+		
+		vehiculo = repositorio.save(vehiculo);
+		
+		return mapper.toDto(vehiculo);
+	}
+
+	@Override
+	public String baja(Long id) {
+		repositorio.deleteById(id);
+		return "Vehiculo eliminado con éxito";
+	}
+
+	@Override
+	public VehiculoDTO modificacion(PeticionModificacionVehiculo peticion) {
+		Vehiculo vehiculoEncontrado = repositorio.findById(peticion.getId())
+				.orElseThrow(() -> new VehiculoNoEncontradoExcepcion());
+		mapper.actualizarVehiculoDesdePeticion(peticion, vehiculoEncontrado);
+		
+		Vehiculo vehiculoActualizado = repositorio.save(vehiculoEncontrado);
+		
+		return mapper.toDto(vehiculoActualizado);
+	}
+
+	@Override
+	public VehiculoDTO agregarImagen(Long idVehiculo, String imagen) {
+		
+		Vehiculo vehiculoEncontrado = repositorio.findById(idVehiculo)
+				.orElseThrow(() -> new VehiculoNoEncontradoExcepcion());
+		
+		ImagenVehiculo imagenVehiculo = ImagenVehiculo.builder()
+				.vehiculo(vehiculoEncontrado)
+				.datos(imagen)
+				.build();
+		vehiculoEncontrado.getImagenes().add(imagenVehiculo);
+		
+		repositorio.save(vehiculoEncontrado);
+		
+		return mapper.toDto(vehiculoEncontrado);
+	}
+
+	@Override
+	public VehiculoDTO eliminarImagen(Long idVehiculo, Long idImagen) {
+		
+		Vehiculo vehiculoEncontrado = getVehiculo(idVehiculo);
+		
+		vehiculoEncontrado.setImagenes(vehiculoEncontrado.getImagenes().stream()
+				.filter(imagen -> imagen.getId() != idImagen)
+				.collect(Collectors.toList()));
+		
+		repositorio.save(vehiculoEncontrado);
+		return mapearVehiculo(vehiculoEncontrado);
+	}
+
+	@Override
+	public List<VehiculoDTO> obtenerVehiculosPropietario(Long idPropietario) {
+
+		return repositorio.findAllByPropietario_Id(idPropietario).stream()
+				.map(vehiculo -> mapearVehiculo(vehiculo))
+				.toList();
+	}
+
+	@Override
+	public VehiculoDTO encontrarVehiculo(Long id) {
+		Vehiculo vehiculo = getVehiculo(id);
+		return mapearVehiculo(vehiculo);
+	}
+	
+	public Vehiculo getVehiculo(Long id) {
+		return repositorio.findById(id)
+				.orElseThrow(() -> new VehiculoNoEncontradoExcepcion());
+	}
+	
+	public VehiculoDTO mapearVehiculo(Vehiculo vehiculo) {
+		VehiculoDTO dto = mapper.toDto(vehiculo);
+		
+//		dto.getOfertas().stream()
+//		.forEach(oferta -> oferta.setIdVehiculo(dto.getId()));
+		dto.setPropietarioId(vehiculo.getPropietario().getId());
+		return dto;
+	}
+
+}
+.
+// ===== VehiculoMapper.java ===== 
+package com.alquilatucoche.vehiculos.aplicacion.utiles;
+
+import java.util.List;
+import java.util.stream.Collectors;
+
+import org.mapstruct.BeanMapping;
+import org.mapstruct.Mapper;
+import org.mapstruct.Mapping;
+import org.mapstruct.MappingTarget;
+import org.mapstruct.Named;
+import org.mapstruct.NullValuePropertyMappingStrategy;
+
+import com.alquilatucoche.vehiculos.aplicacion.respuesta.VehiculoDTO;
+import com.alquilatucoche.vehiculos.dominio.entidad.ImagenVehiculo;
+import com.alquilatucoche.vehiculos.dominio.entidad.Vehiculo;
+import com.alquilatucoche.vehiculos.infraestructura.peticiones.PeticionAltaVehiculo;
+import com.alquilatucoche.vehiculos.infraestructura.peticiones.PeticionModificacionVehiculo;
+
+@Mapper(componentModel = "spring")
+public interface VehiculoMapper {
+	
+	@Mapping(target = "imagenes", source = "imagenes", qualifiedByName = "mapImagenes")
+	VehiculoDTO toDto(Vehiculo vehiculo);
+	
+	@BeanMapping(nullValuePropertyMappingStrategy = NullValuePropertyMappingStrategy.IGNORE)
+	void actualizarVehiculoDesdePeticion(PeticionModificacionVehiculo peticion, @MappingTarget Vehiculo vehiculo);
+	
+	Vehiculo crearVehiculoDesdePeticion(PeticionAltaVehiculo peticion);
+	
+	@Named("mapImagenes")
+	default List<String> mapImagenes(List<ImagenVehiculo> imagenes) {
+	    if (imagenes == null) return null;
+	    return imagenes.stream()
+	                   .map(ImagenVehiculo::getDatos)
+	                   .collect(Collectors.toList());
+	}
+
+}
+.
+// ===== ImagenVehiculo.java ===== 
+package com.alquilatucoche.vehiculos.dominio.entidad;
+
+import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.Lob;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.Table;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+@Getter
+@Setter
+@NoArgsConstructor
+@AllArgsConstructor
+@Builder
+@Entity
+@Table(name = "vehiculo_imagenes")
+public class ImagenVehiculo {
+	
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "vehiculo_id", nullable = false)
+    private Vehiculo vehiculo;
+
+    @Lob
+    private String datos;
+
+
+}
+.
+// ===== TipoVehiculo.java ===== 
+package com.alquilatucoche.vehiculos.dominio.entidad;
+
+public enum TipoVehiculo {
+	
+	COCHE,
+	MOTO,
+	FURGONETA,
+	BICICLETA
+
+}
+.
+// ===== Vehiculo.java ===== 
+package com.alquilatucoche.vehiculos.dominio.entidad;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.UpdateTimestamp;
+
+import com.alquilatucoche.oferta.dominio.entidad.Oferta;
+import com.alquilatucoche.usuarios.dominio.entidad.Propietario;
+import com.fasterxml.jackson.annotation.JsonBackReference;
+import com.fasterxml.jackson.annotation.JsonManagedReference;
+
+import jakarta.persistence.CascadeType;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.OneToMany;
+import jakarta.persistence.Table;
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
+@Setter
+@Getter
+@AllArgsConstructor
+@NoArgsConstructor
+@Entity
+@Table(name = "vehiculos")
+public class Vehiculo {
+	
+	@Id
+	@GeneratedValue(strategy = GenerationType.IDENTITY)
+	private Long id;
+	
+	@Enumerated(EnumType.STRING)
+	@Column(nullable = false)
+	private TipoVehiculo tipo;
+	
+	@Column(nullable = false)
+	private String provincia;
+	
+	@Column(nullable = false)
+	private String matricula;
+	
+	private String marca;
+	
+	private String modelo;
+	
+	private Integer anio;
+	
+	@OneToMany(mappedBy = "vehiculo", cascade = CascadeType.ALL, orphanRemoval = true)
+    @JsonManagedReference
+	private List<Oferta> ofertas = new ArrayList<>();;
+	
+	@ManyToOne(fetch = FetchType.LAZY)
+	@JoinColumn(name = "propietario_id", nullable = false)
+	@JsonBackReference
+	private Propietario propietario;
+	
+	@OneToMany(mappedBy = "vehiculo", cascade = CascadeType.ALL, orphanRemoval = true)
+	private List<ImagenVehiculo> imagenes = new ArrayList<>();;
+	
+	@CreationTimestamp
+	private LocalDateTime fechaCreacion;
+	
+	@UpdateTimestamp
+	private LocalDateTime fechaModificacion;
+
+}
+.
+// ===== ServicioVehiculo.java ===== 
+package com.alquilatucoche.vehiculos.dominio.servicio;
+
+import java.util.List;
+
+import com.alquilatucoche.vehiculos.aplicacion.respuesta.VehiculoDTO;
+import com.alquilatucoche.vehiculos.infraestructura.peticiones.PeticionAltaVehiculo;
+import com.alquilatucoche.vehiculos.infraestructura.peticiones.PeticionModificacionVehiculo;
+
+public interface ServicioVehiculo {
+	
+	VehiculoDTO alta(PeticionAltaVehiculo peticion);
+	
+	String baja(Long id);
+	
+	VehiculoDTO modificacion(PeticionModificacionVehiculo peticion);
+	
+	VehiculoDTO agregarImagen(Long idVehiculo, String imagen);
+	
+	VehiculoDTO eliminarImagen(Long idVehiculo, Long idImagen);
+	
+	List<VehiculoDTO> obtenerVehiculosPropietario(Long idPropietario);
+	
+	VehiculoDTO encontrarVehiculo(Long id);
+
+}
+.
+// ===== ControladorVehiculos.java ===== 
+package com.alquilatucoche.vehiculos.infraestructura.controlador;
+
+import java.util.List;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+import com.alquilatucoche.oferta.aplicacion.respuesta.OfertaDTO;
+import com.alquilatucoche.vehiculos.aplicacion.respuesta.VehiculoDTO;
+import com.alquilatucoche.vehiculos.dominio.servicio.ServicioVehiculo;
+import com.alquilatucoche.vehiculos.infraestructura.peticiones.PeticionAgregarImagen;
+import com.alquilatucoche.vehiculos.infraestructura.peticiones.PeticionAltaVehiculo;
+import com.alquilatucoche.vehiculos.infraestructura.peticiones.PeticionEliminarImagen;
+import com.alquilatucoche.vehiculos.infraestructura.peticiones.PeticionModificacionVehiculo;
+
+import lombok.RequiredArgsConstructor;
+
+@RestController
+@RequestMapping("/api/vehiculos")
+@RequiredArgsConstructor
+public class ControladorVehiculos {
+	
+	private final ServicioVehiculo servicio;
+	
+	
+	@PostMapping("/crear")
+	public ResponseEntity<VehiculoDTO> crear(@RequestBody PeticionAltaVehiculo peticion){
+		return ResponseEntity.status(HttpStatus.CREATED).body(servicio.alta(peticion));
+	}
+	
+	@PutMapping("/modificacion")
+	public ResponseEntity<VehiculoDTO> modificacion(@RequestBody PeticionModificacionVehiculo peticion){
+		return ResponseEntity.status(HttpStatus.OK).body(servicio.modificacion(peticion));
+	}
+	
+	@DeleteMapping("/eliminar/{id}")
+	public ResponseEntity<String> baja(@PathVariable Long id){
+		return ResponseEntity.status(HttpStatus.ACCEPTED).body(servicio.baja(id));
+	}
+	
+	@GetMapping("/vehiculosUsuario/{id}")
+	public ResponseEntity<List<VehiculoDTO>> vehiculosUsuario(@PathVariable Long id){
+		return ResponseEntity.status(HttpStatus.FOUND).body(servicio.obtenerVehiculosPropietario(id));
+	}	
+	
+	@PostMapping("/agregarImagen")
+	public ResponseEntity<VehiculoDTO> agregarImagen(@RequestBody PeticionAgregarImagen peticion){
+		return ResponseEntity.status(HttpStatus.CREATED).body(servicio.agregarImagen(peticion.getIdVehiculo(), peticion.getImagen()));
+	}	
+	
+	@PostMapping("/eliminarImagen")
+	public ResponseEntity<VehiculoDTO> eliminarImagen(@RequestBody PeticionEliminarImagen peticion){
+		return ResponseEntity.status(HttpStatus.CREATED).body(servicio.eliminarImagen(peticion.getIdVehiculo(), peticion.getIdImagen()));
+	}
+
+    @GetMapping("/{id}")
+    public ResponseEntity<VehiculoDTO> getVehiculo(@PathVariable Long id) {
+        return ResponseEntity.ok(servicio.encontrarVehiculo(id));
+    }
+
+}
+.
+// ===== PeticionAgregarImagen.java ===== 
+package com.alquilatucoche.vehiculos.infraestructura.peticiones;
+
+import lombok.Getter;
+
+@Getter
+public class PeticionAgregarImagen {
+	
+	private Long idVehiculo;
+	private String imagen;
+
+}
+.
+// ===== PeticionAltaVehiculo.java ===== 
+package com.alquilatucoche.vehiculos.infraestructura.peticiones;
+
+import com.alquilatucoche.vehiculos.dominio.entidad.TipoVehiculo;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+
+@AllArgsConstructor
+@NoArgsConstructor
+@Getter
+public class PeticionAltaVehiculo {
+	
+	private TipoVehiculo tipo;
+	
+	private String provincia;
+	
+	private String matricula;
+	
+	private String marca;
+	
+	private String modelo;
+	
+	private Integer anio;
+
+}
+.
+// ===== PeticionEliminarImagen.java ===== 
+package com.alquilatucoche.vehiculos.infraestructura.peticiones;
+
+import lombok.Getter;
+
+@Getter
+public class PeticionEliminarImagen {
+	
+	private Long idVehiculo;
+	private Long idImagen;
+
+}
+.
+// ===== PeticionModificacionVehiculo.java ===== 
+package com.alquilatucoche.vehiculos.infraestructura.peticiones;
+
+import com.alquilatucoche.vehiculos.dominio.entidad.TipoVehiculo;
+
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+
+@AllArgsConstructor
+@NoArgsConstructor
+@Getter
+public class PeticionModificacionVehiculo {
+	
+	private Long id;
+	
+	private TipoVehiculo tipo;
+	
+	private Long idPropietario;
+	
+	private String provincia;
+	
+	private String matricula;
+
+}
+.
+// ===== RepositorioVehiculos.java ===== 
+package com.alquilatucoche.vehiculos.infraestructura.repositorio;
+
+import java.util.List;
+
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import com.alquilatucoche.vehiculos.dominio.entidad.Vehiculo;
+
+public interface RepositorioVehiculos extends JpaRepository<Vehiculo, Long>{
+	
+	List<Vehiculo> findAllByPropietario_Id(Long idPropietario);
+
+}
+.
+// ===== ServicioUsuariosApplicationTests.java ===== 
+package com.example.demo;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.SpringBootTest;
+
+@SpringBootTest
+class ServicioUsuariosApplicationTests {
+
+	@Test
+	void contextLoads() {
+	}
+
+}
+.
+// ===== OfertaMapperImpl.java ===== 
+package com.alquilatucoche.oferta.aplicacion.utiles;
+
+import com.alquilatucoche.oferta.aplicacion.respuesta.OfertaDTO;
+import com.alquilatucoche.oferta.dominio.entidad.Oferta;
+import com.alquilatucoche.oferta.infraestructura.peticiones.PeticionCreacionOferta;
+import com.alquilatucoche.oferta.infraestructura.peticiones.PeticionModificarOferta;
+import com.alquilatucoche.reserva.dominio.entidad.Reserva;
+import com.alquilatucoche.vehiculos.aplicacion.utiles.VehiculoMapper;
+import java.util.ArrayList;
+import java.util.List;
+import javax.annotation.processing.Generated;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Component;
+
+@Generated(
+    value = "org.mapstruct.ap.MappingProcessor",
+    date = "2026-05-20T22:37:47+0200",
+    comments = "version: 1.6.3, compiler: Eclipse JDT (IDE) 3.39.0.v20240820-0604, environment: Java 23 (Oracle Corporation)"
+)
+@Component
+public class OfertaMapperImpl implements OfertaMapper {
+
+    @Autowired
+    private VehiculoMapper vehiculoMapper;
+
+    @Override
+    public OfertaDTO toDto(Oferta oferta) {
+        if ( oferta == null ) {
+            return null;
+        }
+
+        OfertaDTO ofertaDTO = new OfertaDTO();
+
+        ofertaDTO.setVehiculo( vehiculoMapper.toDto( oferta.getVehiculo() ) );
+        ofertaDTO.setEstado( oferta.getEstado() );
+        ofertaDTO.setId( oferta.getId() );
+        ofertaDTO.setPrecioPorDia( oferta.getPrecioPorDia() );
+        List<Reserva> list = oferta.getReservas();
+        if ( list != null ) {
+            ofertaDTO.setReservas( new ArrayList<Reserva>( list ) );
+        }
+
+        return ofertaDTO;
+    }
+
+    @Override
+    public void actualizarOfertaDesdePeticion(PeticionModificarOferta peticion, Oferta oferta) {
+        if ( peticion == null ) {
+            return;
+        }
+
+        if ( peticion.getId() != null ) {
+            oferta.setId( peticion.getId() );
+        }
+        if ( peticion.getPrecioPorDia() != null ) {
+            oferta.setPrecioPorDia( peticion.getPrecioPorDia() );
+        }
+    }
+
+    @Override
+    public Oferta crearOfertaDesdePeticion(PeticionCreacionOferta peticion) {
+        if ( peticion == null ) {
+            return null;
+        }
+
+        Oferta oferta = new Oferta();
+
+        oferta.setPrecioPorDia( peticion.getPrecioPorDia() );
+
+        return oferta;
+    }
+}
+.
+// ===== ReservaMapperImpl.java ===== 
+package com.alquilatucoche.reserva.aplicacion.utiles;
+
+import com.alquilatucoche.reserva.aplicacion.respuesta.ReservaDTO;
+import com.alquilatucoche.reserva.dominio.entidad.Reserva;
+import com.alquilatucoche.reserva.infraestructura.peticiones.PeticionCrearReserva;
+import com.alquilatucoche.reserva.infraestructura.peticiones.PeticionModificarReserva;
+import javax.annotation.processing.Generated;
+import org.springframework.stereotype.Component;
+
+@Generated(
+    value = "org.mapstruct.ap.MappingProcessor",
+    date = "2026-05-19T20:33:13+0200",
+    comments = "version: 1.6.3, compiler: javac, environment: Java 23 (Oracle Corporation)"
+)
+@Component
+public class ReservaMapperImpl implements ReservaMapper {
+
+    @Override
+    public ReservaDTO toDto(Reserva reserva) {
+        if ( reserva == null ) {
+            return null;
+        }
+
+        ReservaDTO reservaDTO = new ReservaDTO();
+
+        reservaDTO.setId( reserva.getId() );
+        reservaDTO.setEstado( reserva.getEstado() );
+        reservaDTO.setFechaInicio( reserva.getFechaInicio() );
+        reservaDTO.setFechaFin( reserva.getFechaFin() );
+        reservaDTO.setFechaCreacion( reserva.getFechaCreacion() );
+
+        return reservaDTO;
+    }
+
+    @Override
+    public void actualizarReservaDesdePeticion(PeticionModificarReserva peticion, Reserva reserva) {
+        if ( peticion == null ) {
+            return;
+        }
+
+        if ( peticion.getId() != null ) {
+            reserva.setId( peticion.getId() );
+        }
+        if ( peticion.getFechaInicio() != null ) {
+            reserva.setFechaInicio( peticion.getFechaInicio() );
+        }
+        if ( peticion.getFechaFin() != null ) {
+            reserva.setFechaFin( peticion.getFechaFin() );
+        }
+    }
+
+    @Override
+    public Reserva crearReservaDesdePeticion(PeticionCrearReserva peticion) {
+        if ( peticion == null ) {
+            return null;
+        }
+
+        Reserva.ReservaBuilder reserva = Reserva.builder();
+
+        reserva.pagoId( peticion.getPagoId() );
+        reserva.fechaInicio( peticion.getFechaInicio() );
+        reserva.fechaFin( peticion.getFechaFin() );
+
+        return reserva.build();
+    }
+}
+.
+// ===== UsuarioMapperImpl.java ===== 
+package com.alquilatucoche.usuarios.aplicacion.utiles;
+
+import com.alquilatucoche.reserva.aplicacion.respuesta.ReservaDTO;
+import com.alquilatucoche.reserva.dominio.entidad.Reserva;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.PropietarioDTO;
+import com.alquilatucoche.usuarios.aplicacion.respuesta.UsuarioDTO;
+import com.alquilatucoche.usuarios.dominio.entidad.Usuario;
+import com.alquilatucoche.usuarios.infrastructura.peticiones.PeticionAltaUsuario;
+import com.alquilatucoche.usuarios.infrastructura.peticiones.PeticionModificacionUsuario;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import javax.annotation.processing.Generated;
+import org.springframework.stereotype.Component;
+
+@Generated(
+    value = "org.mapstruct.ap.MappingProcessor",
+    date = "2026-05-19T20:33:13+0200",
+    comments = "version: 1.6.3, compiler: javac, environment: Java 23 (Oracle Corporation)"
+)
+@Component
+public class UsuarioMapperImpl implements UsuarioMapper {
+
+    @Override
+    public UsuarioDTO toUsuarioDTO(Usuario usuario) {
+        if ( usuario == null ) {
+            return null;
+        }
+
+        UsuarioDTO.UsuarioDTOBuilder<?, ?> usuarioDTO = UsuarioDTO.builder();
+
+        usuarioDTO.id( usuario.getId() );
+        usuarioDTO.nombre( usuario.getNombre() );
+        usuarioDTO.apellidos( usuario.getApellidos() );
+        usuarioDTO.genero( usuario.getGenero() );
+        usuarioDTO.direccion( usuario.getDireccion() );
+        usuarioDTO.provincia( usuario.getProvincia() );
+        usuarioDTO.email( usuario.getEmail() );
+        usuarioDTO.numeroTelefono( usuario.getNumeroTelefono() );
+        byte[] imagenPerfil = usuario.getImagenPerfil();
+        if ( imagenPerfil != null ) {
+            usuarioDTO.imagenPerfil( Arrays.copyOf( imagenPerfil, imagenPerfil.length ) );
+        }
+        usuarioDTO.reservas( reservaListToReservaDTOList( usuario.getReservas() ) );
+
+        return usuarioDTO.build();
+    }
+
+    @Override
+    public PropietarioDTO toPropietarioDTO(Usuario usuario) {
+        if ( usuario == null ) {
+            return null;
+        }
+
+        PropietarioDTO.PropietarioDTOBuilder<?, ?> propietarioDTO = PropietarioDTO.builder();
+
+        propietarioDTO.id( usuario.getId() );
+        propietarioDTO.nombre( usuario.getNombre() );
+        propietarioDTO.apellidos( usuario.getApellidos() );
+        propietarioDTO.genero( usuario.getGenero() );
+        propietarioDTO.direccion( usuario.getDireccion() );
+        propietarioDTO.provincia( usuario.getProvincia() );
+        propietarioDTO.email( usuario.getEmail() );
+        propietarioDTO.numeroTelefono( usuario.getNumeroTelefono() );
+        byte[] imagenPerfil = usuario.getImagenPerfil();
+        if ( imagenPerfil != null ) {
+            propietarioDTO.imagenPerfil( Arrays.copyOf( imagenPerfil, imagenPerfil.length ) );
+        }
+        propietarioDTO.reservas( reservaListToReservaDTOList( usuario.getReservas() ) );
+
+        return propietarioDTO.build();
+    }
+
+    @Override
+    public void actualizarUsuarioDesdePeticion(PeticionModificacionUsuario peticion, Usuario usuario) {
+        if ( peticion == null ) {
+            return;
+        }
+
+        if ( peticion.getId() != null ) {
+            usuario.setId( peticion.getId() );
+        }
+        if ( peticion.getNombre() != null ) {
+            usuario.setNombre( peticion.getNombre() );
+        }
+        if ( peticion.getApellidos() != null ) {
+            usuario.setApellidos( peticion.getApellidos() );
+        }
+        if ( peticion.getGenero() != null ) {
+            usuario.setGenero( peticion.getGenero() );
+        }
+        if ( peticion.getDireccion() != null ) {
+            usuario.setDireccion( peticion.getDireccion() );
+        }
+        if ( peticion.getProvincia() != null ) {
+            usuario.setProvincia( peticion.getProvincia() );
+        }
+        if ( peticion.getEmail() != null ) {
+            usuario.setEmail( peticion.getEmail() );
+        }
+        if ( peticion.getPassword() != null ) {
+            usuario.setPassword( peticion.getPassword() );
+        }
+        if ( peticion.getNumeroTelefono() != null ) {
+            usuario.setNumeroTelefono( peticion.getNumeroTelefono() );
+        }
+        byte[] imagenPerfil = peticion.getImagenPerfil();
+        if ( imagenPerfil != null ) {
+            usuario.setImagenPerfil( Arrays.copyOf( imagenPerfil, imagenPerfil.length ) );
+        }
+    }
+
+    @Override
+    public Usuario crearUsuarioDesdePeticion(PeticionAltaUsuario peticion) {
+        if ( peticion == null ) {
+            return null;
+        }
+
+        Usuario usuario = new Usuario();
+
+        usuario.setNombre( peticion.getNombre() );
+        usuario.setApellidos( peticion.getApellidos() );
+        usuario.setGenero( peticion.getGenero() );
+        usuario.setDireccion( peticion.getDireccion() );
+        usuario.setProvincia( peticion.getProvincia() );
+        usuario.setEmail( peticion.getEmail() );
+        usuario.setPassword( peticion.getPassword() );
+        usuario.setNumeroTelefono( peticion.getNumeroTelefono() );
+        byte[] imagenPerfil = peticion.getImagenPerfil();
+        if ( imagenPerfil != null ) {
+            usuario.setImagenPerfil( Arrays.copyOf( imagenPerfil, imagenPerfil.length ) );
+        }
+
+        return usuario;
+    }
+
+    protected ReservaDTO reservaToReservaDTO(Reserva reserva) {
+        if ( reserva == null ) {
+            return null;
+        }
+
+        ReservaDTO reservaDTO = new ReservaDTO();
+
+        reservaDTO.setId( reserva.getId() );
+        reservaDTO.setEstado( reserva.getEstado() );
+        reservaDTO.setFechaInicio( reserva.getFechaInicio() );
+        reservaDTO.setFechaFin( reserva.getFechaFin() );
+        reservaDTO.setFechaCreacion( reserva.getFechaCreacion() );
+
+        return reservaDTO;
+    }
+
+    protected List<ReservaDTO> reservaListToReservaDTOList(List<Reserva> list) {
+        if ( list == null ) {
+            return null;
+        }
+
+        List<ReservaDTO> list1 = new ArrayList<ReservaDTO>( list.size() );
+        for ( Reserva reserva : list ) {
+            list1.add( reservaToReservaDTO( reserva ) );
+        }
+
+        return list1;
+    }
+}
+.
+// ===== ValoracionMapperImpl.java ===== 
+package com.alquilatucoche.valoracion.aplicacion.utiles;
+
+import com.alquilatucoche.valoracion.aplicacion.respuesta.ValoracionDTO;
+import com.alquilatucoche.valoracion.dominio.entidad.Valoracion;
+import com.alquilatucoche.valoracion.infraestructura.peticiones.PeticionCrearValoracion;
+import com.alquilatucoche.valoracion.infraestructura.peticiones.PeticionModificarValoracion;
+import javax.annotation.processing.Generated;
+import org.springframework.stereotype.Component;
+
+@Generated(
+    value = "org.mapstruct.ap.MappingProcessor",
+    date = "2026-05-19T20:33:13+0200",
+    comments = "version: 1.6.3, compiler: javac, environment: Java 23 (Oracle Corporation)"
+)
+@Component
+public class ValoracionMapperImpl implements ValoracionMapper {
+
+    @Override
+    public ValoracionDTO toDto(Valoracion reserva) {
+        if ( reserva == null ) {
+            return null;
+        }
+
+        ValoracionDTO valoracionDTO = new ValoracionDTO();
+
+        valoracionDTO.setId( reserva.getId() );
+        valoracionDTO.setMensaje( reserva.getMensaje() );
+        valoracionDTO.setValoracion( reserva.getValoracion() );
+        valoracionDTO.setCreatedAt( reserva.getCreatedAt() );
+        valoracionDTO.setModifiedAt( reserva.getModifiedAt() );
+
+        return valoracionDTO;
+    }
+
+    @Override
+    public void actualizarValoracionDesdePeticion(PeticionModificarValoracion peticion, Valoracion reserva) {
+        if ( peticion == null ) {
+            return;
+        }
+
+        if ( peticion.getId() != null ) {
+            reserva.setId( peticion.getId() );
+        }
+        if ( peticion.getMensaje() != null ) {
+            reserva.setMensaje( peticion.getMensaje() );
+        }
+        if ( peticion.getValoracion() != null ) {
+            reserva.setValoracion( peticion.getValoracion() );
+        }
+    }
+
+    @Override
+    public Valoracion crearValoracionDesdePeticion(PeticionCrearValoracion peticion) {
+        if ( peticion == null ) {
+            return null;
+        }
+
+        Valoracion valoracion = new Valoracion();
+
+        valoracion.setMensaje( peticion.getMensaje() );
+        valoracion.setValoracion( peticion.getValoracion() );
+
+        return valoracion;
+    }
+}
+.
+// ===== VehiculoMapperImpl.java ===== 
+package com.alquilatucoche.vehiculos.aplicacion.utiles;
+
+import com.alquilatucoche.vehiculos.aplicacion.respuesta.VehiculoDTO;
+import com.alquilatucoche.vehiculos.dominio.entidad.Vehiculo;
+import com.alquilatucoche.vehiculos.infraestructura.peticiones.PeticionAltaVehiculo;
+import com.alquilatucoche.vehiculos.infraestructura.peticiones.PeticionModificacionVehiculo;
+import javax.annotation.processing.Generated;
+import org.springframework.stereotype.Component;
+
+@Generated(
+    value = "org.mapstruct.ap.MappingProcessor",
+    date = "2026-05-20T23:06:26+0200",
+    comments = "version: 1.6.3, compiler: Eclipse JDT (IDE) 3.39.0.v20240820-0604, environment: Java 23 (Oracle Corporation)"
+)
+@Component
+public class VehiculoMapperImpl implements VehiculoMapper {
+
+    @Override
+    public VehiculoDTO toDto(Vehiculo vehiculo) {
+        if ( vehiculo == null ) {
+            return null;
+        }
+
+        VehiculoDTO vehiculoDTO = new VehiculoDTO();
+
+        vehiculoDTO.setImagenes( mapImagenes( vehiculo.getImagenes() ) );
+        vehiculoDTO.setAnio( vehiculo.getAnio() );
+        vehiculoDTO.setId( vehiculo.getId() );
+        vehiculoDTO.setMarca( vehiculo.getMarca() );
+        vehiculoDTO.setModelo( vehiculo.getModelo() );
+        vehiculoDTO.setProvincia( vehiculo.getProvincia() );
+        vehiculoDTO.setTipo( vehiculo.getTipo() );
+
+        return vehiculoDTO;
+    }
+
+    @Override
+    public void actualizarVehiculoDesdePeticion(PeticionModificacionVehiculo peticion, Vehiculo vehiculo) {
+        if ( peticion == null ) {
+            return;
+        }
+
+        if ( peticion.getId() != null ) {
+            vehiculo.setId( peticion.getId() );
+        }
+        if ( peticion.getMatricula() != null ) {
+            vehiculo.setMatricula( peticion.getMatricula() );
+        }
+        if ( peticion.getProvincia() != null ) {
+            vehiculo.setProvincia( peticion.getProvincia() );
+        }
+        if ( peticion.getTipo() != null ) {
+            vehiculo.setTipo( peticion.getTipo() );
+        }
+    }
+
+    @Override
+    public Vehiculo crearVehiculoDesdePeticion(PeticionAltaVehiculo peticion) {
+        if ( peticion == null ) {
+            return null;
+        }
+
+        Vehiculo vehiculo = new Vehiculo();
+
+        vehiculo.setAnio( peticion.getAnio() );
+        vehiculo.setMarca( peticion.getMarca() );
+        vehiculo.setMatricula( peticion.getMatricula() );
+        vehiculo.setModelo( peticion.getModelo() );
+        vehiculo.setProvincia( peticion.getProvincia() );
+        vehiculo.setTipo( peticion.getTipo() );
+
+        return vehiculo;
+    }
+}
+.
